@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "noria-local-desktop-runtime"
-version = "1.0.0"
+version = "1.1.2"
 description = "The local speech and automation runtime for Noria Desktop"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "licenses/*.txt", "licenses/*.md"]
