@@ -261,6 +261,19 @@ class LookUpEngineTests(unittest.TestCase):
         self.assertTrue(fetch.calls)
         self.assertIn("seven titles", result.text)
 
+    def test_host_looks_it_up_when_the_model_will_not(self):
+        verstappen = "Max Emilian Verstappen is a Dutch racing driver. He has won four Formula One World Championships."
+        engine, model, fetch = self.engine(
+            "He has won 2 titles as of 2026.", "He has won 2 titles.",
+            "According to Wikipedia, Max Verstappen has won four titles.",
+            pages={"Max Verstappen": verstappen})
+        result = engine.respond("how many championships does max verstappen have as of 2026?")
+        self.assertEqual(len(model.requests), 3)  # no third model decision before the host's look-up
+        sent = [call.get("srsearch") or call.get("titles") for call in fetch.calls]
+        self.assertTrue(all(len(query.split()) <= 4 for query in sent))  # a short topic, never the whole question
+        self.assertIn("Max Verstappen", model.requests[2]["messages"][-1]["content"])  # the model sees the result
+        self.assertEqual(result.text, "According to Wikipedia, Max Verstappen has won four titles.")
+
     def test_refusing_to_look_up_a_recent_event_gives_an_honest_reply(self):
         engine, _, _ = self.engine("It has not happened yet.", "It is in the future.")
         result = engine.respond("Who won the 2026 Las Vegas Grand Prix?")

@@ -62,6 +62,17 @@ write won win winner latest current new best most first last year date time name
 untitled document documents home page new tab window file files folder notes note main index report""".split())
 
 
+def topic_query(question: str) -> str | None:
+    """A short Wikipedia query from a question, for the host's own look-up: its content words, in order.
+
+    "how many championships does max verstappen have as of 2026?" -> "championships max verstappen 2026".
+    The query still goes through the privacy check like any other look-up.
+    """
+    words = [word for word in re.findall(r"[\w'’-]+", question or "")
+             if word.casefold() not in _PLAIN and word.casefold() not in {"as", "now", "right", "today", "please"}]
+    return " ".join(words[:MAX_QUERY_WORDS]) or None
+
+
 def _content(text: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9]+", text.casefold()) if w not in _PLAIN and len(w) >= 2]
 

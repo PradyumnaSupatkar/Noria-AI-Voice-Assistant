@@ -13,6 +13,7 @@ from time import perf_counter
 from noria.brain.conversation import Conversation
 from noria.brain.filtering import AnswerChannelGuard
 from noria.brain.ollama import ChatEvent, GenerationSettings, OllamaError, OllamaProtocolError
+from noria.tools.knowledge import topic_query
 
 from .confirm import SECOND_STEP_SECONDS, ConfirmationGate, PendingAction, classify_reply
 from .context import ToolContext
@@ -1131,29 +1132,44 @@ class AgentEngine:
         already = ""  # Text of this reply already streamed before a held claim
         offer = None  # (the model's offer text, whether it was already spoken)
         plain = False  # The model was asked for plain words after a written-out tool call.
+        host_call = None  # A call the host makes itself in place of the next model decision.
+        host_looked = False  # The host already looked up a question the model would not look up.
         while True:
             acted = bool(turn.operations)
             live = not acted and not command_like
+            if host_looked and host_call is None and not any(
+                    op.tool in _KNOWLEDGE_TOOLS and op.status == "ok" for op in turn.operations):
+                # The host's own look-up found nothing: never fall back to the model's memory.
+                reply = ("I couldn't check that on Wikipedia, and it may be too recent for me to know. "
+                         "I don't want to guess.")
+                emit(reply, segment=True)
+                self._remember(utterance, reply, turn)
+                return result("answer", "complete", turn)
             if turn.decisions >= MAX_DECISIONS:
                 return self._stop_at_limit(turn, utterance, emit, result, state)
             turn.decisions += 1
-            try:
-                content, completion, held, streamed, claimed = self._model_round(
-                    turn.messages, definitions, emit if live else None)
-                if live and claimed:
-                    # A streamed sentence claimed an action: check it like a buffered reply; what
-                    # was already spoken (before that sentence) is not repeated.
-                    live, command_like, already = False, True, " ".join(streamed.split())
-            except OllamaError as exc:
-                state["completion"] = None
-                summary = join_phrases([op.done for op in turn.operations])
-                if summary:
-                    emit(summary, segment=True)  # Say what already happened before the failure.
-                return result("error", "model", turn, ok=False, error=str(exc), status="error")
-            finally:
-                state["requests"] += 1
-            state["completion"] = completion
-            calls = list(completion.tool_calls)
+            if host_call is not None:
+                # No model round: the host's own call runs through the same checks as a model's.
+                calls, content, host_call, held = [host_call], "", None, False
+                command_like, live = True, False
+            else:
+                try:
+                    content, completion, held, streamed, claimed = self._model_round(
+                        turn.messages, definitions, emit if live else None)
+                    if live and claimed:
+                        # A streamed sentence claimed an action: check it like a buffered reply; what
+                        # was already spoken (before that sentence) is not repeated.
+                        live, command_like, already = False, True, " ".join(streamed.split())
+                except OllamaError as exc:
+                    state["completion"] = None
+                    summary = join_phrases([op.done for op in turn.operations])
+                    if summary:
+                        emit(summary, segment=True)  # Say what already happened before the failure.
+                    return result("error", "model", turn, ok=False, error=str(exc), status="error")
+                finally:
+                    state["requests"] += 1
+                state["completion"] = completion
+                calls = list(completion.tool_calls)
             if not calls and (held or not live):
                 text_call = parse_text_tool_call(content, turn.tool_names)
                 if text_call is not None:
@@ -1297,6 +1313,14 @@ class AgentEngine:
                         turn.messages += [{"role": "assistant", "content": content}, {"role": "user", "content": note}]
                         continue
                     if not looked_up and nudged and recent and can_look_up:
+                        query = None if host_looked else topic_query(turn.request)
+                        if query:
+                            # The model would not look it up even when asked: the host does, with a short
+                            # topic from the question (privacy-checked like any look-up), and the model
+                            # answers from the result.
+                            host_looked = True
+                            host_call = {"function": {"name": "look_up", "arguments": {"query": query}}}
+                            continue
                         reply = ("I can't check that right now, and it may be too recent for me to know. "
                                  "I don't want to guess.")
                     found = any(op.tool in _KNOWLEDGE_TOOLS and op.status == "ok" for op in turn.operations)
