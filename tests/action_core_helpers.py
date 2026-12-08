@@ -1,6 +1,7 @@
 """Shared fakes for the new action core: a scripted model and an engine on a fake desktop."""
 
 from copy import deepcopy
+import tempfile
 from datetime import datetime, timezone
 
 from noria.agent.context import ToolContext
@@ -71,6 +72,8 @@ def make_engine(*rounds, desktop=None, registry=None, policy=None, clock=None, g
     model = ScriptedModel(*rounds)
     context = ToolContext(desktop=desktop, apps=AppIndex(desktop.app_entries, clock=desktop.monotonic),
                           policy=policy if policy is not None else Policy())
+    # Notes and routines go to a fresh folder, never Noria's real data folder.
+    context.data_folder = tempfile.mkdtemp(prefix="noria-test-")
     engine = AgentEngine(model, model="test-model", settings=GenerationSettings(),
                          registry=registry if registry is not None else build_registry(),
                          context=context, clock=clock if clock is not None else Clock(), now=lambda: FIXED_NOW,

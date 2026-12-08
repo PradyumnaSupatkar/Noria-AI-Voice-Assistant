@@ -65,6 +65,13 @@ class FakeDesktop(Desktop):
         self.opened_urls: list[str] = []
         self.browser_pages: list[tuple[str, str]] = []
         self.app_uris: list[str] = []
+        self.opened_notes: list[str] = []
+        self.toggles: dict = {"dark_mode": False, "bluetooth": True, "wifi": True}
+        self.toggle_effects: list = []
+        self.clipboard: str | None = None
+        self.selections: dict = {}
+        self.screen_text: dict = {}
+        self.pasted: list = []
         self.url_browsers: list[str | None] = []  # None: the default browser
         self.settings_opened: list[str] = []      # ms-settings: URIs
         self.controls: dict[int, list[dict]] = {}
@@ -276,6 +283,34 @@ class FakeDesktop(Desktop):
         if not allowed_url(url, browser.executable if browser is not None else None):
             raise OSError("Only the allowlisted browser pages can be opened.")
         self.browser_pages.append((url, browser.name))
+
+    def read_clipboard_text(self) -> str | None:
+        return self.clipboard
+
+    def copy_selection(self, handle: int) -> str | None:
+        return self.selections.get(handle)
+
+    def paste_text(self, handle: int, text: str) -> bool:
+        self.pasted.append((handle, text))
+        return True
+
+    def read_screen_text(self, handle: int) -> str | None:
+        return self.screen_text.get(handle)
+
+    def get_toggle(self, setting: str) -> bool | None:
+        return self.toggles.get(setting)
+
+    def set_toggle(self, setting: str, on: bool) -> bool | None:
+        if setting not in {"dark_mode", "bluetooth", "wifi"}:
+            raise OSError("not a quick setting")
+        self.toggles[setting] = on
+        self.toggle_effects.append((setting, on))
+        return on
+
+    def open_notes_file(self, path: str) -> None:
+        if not str(path).endswith("notes.txt"):
+            raise OSError("Only Noria's notes file can be opened this way.")
+        self.opened_notes.append(str(path))
 
     def open_app_uri(self, uri: str) -> None:
         from .play import allowed_uri

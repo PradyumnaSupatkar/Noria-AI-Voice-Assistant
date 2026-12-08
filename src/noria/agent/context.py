@@ -62,6 +62,19 @@ class ToolContext:
     file_memo: dict = field(default_factory=dict)
     # The last web page read (noria.tools.page): url, title, payment flag and its elements' ids and names.
     page: object = None
+    # Where notes and routines are kept (None: noria.paths.data_dir(); tests use a temporary folder).
+    data_folder: object = None
+    # Timers, alarms and reminders of this session (noria.tools.reminders.Reminders), created on first use.
+    reminders: object = None
+    now_fn: object = None       # The engine's wall clock (tests fix it).
+    text_window: int | None = None  # The window text was last taken from ("paste it" goes back there).
+
+    def data_path(self, name: str):
+        from pathlib import Path
+        if self.data_folder is None:
+            from noria.paths import data_dir
+            return data_dir() / name
+        return Path(self.data_folder) / name
 
     def begin_request(self, request: str = "", earlier: tuple[str, ...] = ()) -> None:
         self.launches.clear()

@@ -237,6 +237,144 @@ def _read_media_state() -> str | None:
         combase.WindowsDeleteString(name)
 
 
+RADIO_KINDS = {"bluetooth": "Bluetooth", "wifi": "WiFi"}
+_RADIO = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and
+  $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, [Type]$type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $null = $t.Wait(10000); $t.Result }
+$null = [Windows.Devices.Radios.Radio, Windows.System.Devices, ContentType = WindowsRuntime]
+$null = Await ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus])
+$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+$radio = $radios | Where-Object { $_.Kind -eq '__KIND__' } | Select-Object -First 1
+if (-not $radio) { 'none'; exit }
+$want = '__WANT__'
+if ($want) {
+  $result = Await ($radio.SetStateAsync($want)) ([Windows.Devices.Radios.RadioAccessStatus])
+  if ($result -ne 'Allowed') { "denied:$result"; exit }
+  Start-Sleep -Milliseconds 600
+}
+$radio.State.ToString().ToLower()
+"""
+
+
+def radio_script(kind: str, want: str = "") -> str:
+    """The radio script for a fixed kind (Bluetooth | WiFi) and state (On | Off | empty to only read)."""
+    if kind not in RADIO_KINDS.values() or want not in ("", "On", "Off"):
+        raise OSError("not a radio setting")
+    return _RADIO.replace("__KIND__", kind).replace("__WANT__", want)
+
+
+def run_powershell(script: str, timeout: float = 25.0) -> str:
+    """Run a fixed script in Windows PowerShell 5.1 (it reaches Windows Runtime APIs without extra packages),
+    hidden, with no profile; returns its last output line, or raises OSError."""
+    import base64
+    import subprocess
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0",
+                       "powershell.exe")
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    try:
+        done = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+                               encoded], capture_output=True, timeout=timeout, shell=False,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise OSError("PowerShell did not answer") from exc
+    lines = [line.strip() for line in done.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+    if done.returncode != 0 or not lines:
+        raise OSError("the Windows call failed")
+    return lines[-1]
+
+_OCR = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and
+  $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, [Type]$type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $null = $t.Wait(20000); $t.Result }
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if (-not $engine) { 'NOENGINE'; exit }
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('__PATH__')) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$stream.Dispose()
+ConvertTo-Json -Compress -InputObject @($result.Lines | ForEach-Object { $_.Text })
+"""
+MAX_CAPTURE = 8000
+
+
+def ocr_script(path: str) -> str:
+    return _OCR.replace("__PATH__", path.replace("'", "''"))
+
+
+class _BitmapInfoHeader(ctypes.Structure):
+    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long),
+                ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+
+def capture_window(handle: int) -> tuple[int, int, bytes]:
+    """(width, height, top-down 32-bit BGRA pixels) of the window's area on screen, in physical pixels."""
+    user, gdi, dwm = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32"), ctypes.WinDLL("dwmapi")
+    pointer = ctypes.c_void_p
+    user.GetDC.argtypes, user.GetDC.restype = [pointer], pointer
+    user.ReleaseDC.argtypes, user.ReleaseDC.restype = [pointer, pointer], ctypes.c_int
+    user.GetWindowRect.argtypes, user.GetWindowRect.restype = [pointer, ctypes.POINTER(wintypes.RECT)], wintypes.BOOL
+    gdi.CreateCompatibleDC.argtypes, gdi.CreateCompatibleDC.restype = [pointer], pointer
+    gdi.CreateCompatibleBitmap.argtypes, gdi.CreateCompatibleBitmap.restype = [pointer, ctypes.c_int, ctypes.c_int], pointer
+    gdi.SelectObject.argtypes, gdi.SelectObject.restype = [pointer, pointer], pointer
+    gdi.BitBlt.argtypes = [pointer, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, pointer, ctypes.c_int,
+                           ctypes.c_int, wintypes.DWORD]
+    gdi.GetDIBits.argtypes = [pointer, pointer, wintypes.UINT, wintypes.UINT, pointer, pointer, wintypes.UINT]
+    gdi.DeleteObject.argtypes, gdi.DeleteDC.argtypes = [pointer], [pointer]
+    dwm.DwmGetWindowAttribute.argtypes = [pointer, wintypes.DWORD, pointer, wintypes.DWORD]
+    aware = getattr(user, "SetThreadDpiAwarenessContext", None)
+    previous = None
+    if aware is not None:
+        aware.argtypes, aware.restype = [pointer], pointer
+        previous = aware(pointer(-4))  # Per-monitor aware for this thread only: real pixels, real coordinates.
+    try:
+        rect = wintypes.RECT()
+        if dwm.DwmGetWindowAttribute(pointer(handle), 9, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:
+            user.GetWindowRect(pointer(handle), ctypes.byref(rect))  # 9: the frame without its shadow.
+        width, height = min(rect.right - rect.left, MAX_CAPTURE), min(rect.bottom - rect.top, MAX_CAPTURE)
+        if width <= 0 or height <= 0:
+            raise OSError("the window has no visible area")
+        screen = user.GetDC(None)
+        memory = gdi.CreateCompatibleDC(screen)
+        bitmap = gdi.CreateCompatibleBitmap(screen, width, height)
+        old = gdi.SelectObject(memory, bitmap)
+        try:
+            if not gdi.BitBlt(memory, 0, 0, width, height, screen, rect.left, rect.top, 0x00CC0020 | 0x40000000):
+                raise OSError("the screen could not be captured")
+            header = _BitmapInfoHeader(40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+            pixels = ctypes.create_string_buffer(width * height * 4)
+            if not gdi.GetDIBits(memory, bitmap, 0, height, pixels, ctypes.byref(header), 0):
+                raise OSError("the screen could not be captured")
+        finally:
+            gdi.SelectObject(memory, old)
+            gdi.DeleteObject(bitmap)
+            gdi.DeleteDC(memory)
+            user.ReleaseDC(None, screen)
+        return width, height, pixels.raw
+    finally:
+        if aware is not None and previous:
+            aware(previous)
+
+
+def bmp_bytes(width: int, height: int, pixels: bytes) -> bytes:
+    """A top-down 32-bit BMP file of these pixels (Windows' decoders read it without any extra package)."""
+    import struct
+    info = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, len(pixels), 2835, 2835, 0, 0)
+    return struct.pack("<2sIHHI", b"BM", 14 + len(info) + len(pixels), 0, 0, 14 + len(info)) + info + pixels
+
+
 class Win32Desktop(Desktop):
     def __init__(self) -> None:
         if os.name != "nt":
@@ -800,6 +938,140 @@ class Win32Desktop(Desktop):
         # The browser's own executable with the page as its only argument; no shell is involved.
         if (shell32.ShellExecuteW(None, "open", executable, url, None, 1) or 0) <= 32:
             raise OSError("The browser could not be started.")
+
+    _PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+
+    def _open_clipboard(self):
+        import win32clipboard
+        for _attempt in range(20):
+            try:
+                win32clipboard.OpenClipboard()
+                return win32clipboard
+            except Exception:  # noqa: BLE001 - another app holds it for a moment
+                time.sleep(.05)
+        raise OSError("the clipboard is busy")
+
+    def read_clipboard_text(self) -> str | None:
+        import win32con
+        board = self._open_clipboard()
+        try:
+            if board.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                return board.GetClipboardData(win32con.CF_UNICODETEXT)
+            return None
+        finally:
+            board.CloseClipboard()
+
+    def _write_clipboard_text(self, text: str) -> None:
+        import win32con
+        board = self._open_clipboard()
+        try:
+            board.EmptyClipboard()
+            board.SetClipboardData(win32con.CF_UNICODETEXT, text)
+        finally:
+            board.CloseClipboard()
+
+    def copy_selection(self, handle: int) -> str | None:
+        if not self.focus(handle):
+            raise OSError("the window could not be brought forward")
+        try:
+            before = self.read_clipboard_text()
+        except OSError:
+            before = None
+        sequence = self.user.GetClipboardSequenceNumber()
+        if not self.press_keys(handle, ("ctrl", "c")):
+            raise OSError("the window was not in front")
+        deadline = time.monotonic() + .8
+        while self.user.GetClipboardSequenceNumber() == sequence and time.monotonic() < deadline:
+            time.sleep(.03)
+        if self.user.GetClipboardSequenceNumber() == sequence:
+            return None  # Nothing was selected, so nothing was copied.
+        text = self.read_clipboard_text()
+        if before is not None:
+            self._write_clipboard_text(before)  # The user's clipboard as it was.
+        return text
+
+    def paste_text(self, handle: int, text: str) -> bool:
+        if not self.focus(handle):
+            return False
+        try:
+            before = self.read_clipboard_text()
+        except OSError:
+            before = None
+        self._write_clipboard_text(text)
+        pasted = self.press_keys(handle, ("ctrl", "v"))
+        time.sleep(.3)
+        if before is not None:
+            self._write_clipboard_text(before)
+        return pasted
+
+    def read_screen_text(self, handle: int) -> str | None:
+        import json
+        import tempfile
+        if not self.focus(handle):
+            raise OSError("the window could not be brought forward")
+        time.sleep(.3)  # Let it finish drawing in front.
+        width, height, pixels = capture_window(handle)
+        descriptor, path = tempfile.mkstemp(prefix="noria-screen-", suffix=".bmp")
+        try:
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(bmp_bytes(width, height, pixels))
+            output = run_powershell(ocr_script(path), timeout=40)
+        finally:
+            try:
+                os.remove(path)  # The capture never stays on disk.
+            except OSError:
+                pass
+        if output == "NOENGINE":
+            raise OSError("Windows has no text-recognition language installed (Settings > Language)")
+        try:
+            lines = json.loads(output)
+        except ValueError:
+            return None
+        if isinstance(lines, str):
+            lines = [lines]
+        return "\n".join(str(line) for line in lines if line) or None
+
+    def get_toggle(self, setting: str) -> bool | None:
+        if setting == "dark_mode":
+            import winreg
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self._PERSONALIZE) as key:
+                    value, _kind = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            except OSError:
+                return None
+            return value == 0
+        if setting in RADIO_KINDS:
+            state = run_powershell(radio_script(RADIO_KINDS[setting]))
+            return {"on": True, "off": False}.get(state)
+        raise OSError("not a quick setting")
+
+    def set_toggle(self, setting: str, on: bool) -> bool | None:
+        if setting == "dark_mode":
+            import winreg
+            light = 0 if on else 1
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self._PERSONALIZE, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, "AppsUseLightTheme", 0, winreg.REG_DWORD, light)
+                winreg.SetValueEx(key, "SystemUsesLightTheme", 0, winreg.REG_DWORD, light)
+            # Tell open windows and the taskbar the theme changed (HWND_BROADCAST, WM_SETTINGCHANGE).
+            result, area = ctypes.c_size_t(), ctypes.create_unicode_buffer("ImmersiveColorSet")
+            self.user.SendMessageTimeoutW(wintypes.HWND(0xFFFF), 0x001A, 0, ctypes.addressof(area), 0x0002, 1000,
+                                          ctypes.byref(result))
+            return self.get_toggle("dark_mode")
+        if setting in RADIO_KINDS:
+            state = run_powershell(radio_script(RADIO_KINDS[setting], "On" if on else "Off"))
+            if state.startswith("denied"):
+                raise OSError("Windows refused: the switch may be managed by the device or turned off in Settings")
+            if state == "none":
+                raise OSError(f"this PC has no {'Bluetooth' if setting == 'bluetooth' else 'Wi-Fi'} radio")
+            return {"on": True, "off": False}.get(state)
+        raise OSError("not a quick setting")
+
+    def open_notes_file(self, path: str) -> None:
+        from noria.paths import data_dir
+        target = os.path.normcase(os.path.abspath(path))
+        if target != os.path.normcase(os.path.abspath(str(data_dir() / "notes.txt"))) or not os.path.isfile(target):
+            raise OSError("Only Noria's notes file can be opened this way.")
+        os.startfile(target)
 
     def open_app_uri(self, uri: str) -> None:
         from .play import allowed_uri

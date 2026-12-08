@@ -206,7 +206,8 @@ class OpenSettingsTests(unittest.TestCase):
         tool = build_registry().get("open_settings")
         self.assertEqual(tool.tier, 1)
         self.assertEqual(set(PAGES), {"home", "default_apps", "sound", "display", "bluetooth", "wifi", "network",
-                                      "notifications", "power", "apps", "about", "windows_update"})
+                                      "notifications", "power", "apps", "about", "windows_update", "night_light",
+                                      "airplane_mode"})
         self.assertTrue(all(uri.startswith("ms-settings:") for uri, _ in PAGES.values()))
 
     def test_a_page_opens_without_asking(self):

@@ -24,6 +24,8 @@ PAGES = {
     "apps": ("ms-settings:appsfeatures", "Installed apps"),
     "about": ("ms-settings:about", "About"),
     "windows_update": ("ms-settings:windowsupdate", "Windows Update"),
+    "night_light": ("ms-settings:nightlight", "Night light"),
+    "airplane_mode": ("ms-settings:network-airplanemode", "Airplane mode"),
 }
 URIS = frozenset(uri for uri, _label in PAGES.values())
 # Other names small models and people use for the same pages.

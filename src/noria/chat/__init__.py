@@ -37,6 +37,45 @@ from .speech import (
 )
 
 
+class _Announcer:
+    """Text chat waits in input(), so timers, alarms, reminders and countdown warnings are announced from a
+    background thread: printed (and spoken) between turns, never while one runs."""
+
+    def __init__(self, agent, speaker, interval: float = .5):
+        import threading
+        self.agent, self.speaker, self.interval = agent, speaker, interval
+        self.idle = threading.Event()
+        self.idle.set()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="noria-announcer", daemon=True)
+
+    def start(self) -> "_Announcer":
+        if hasattr(self.agent, "countdown_announcement"):
+            self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            if not self.idle.is_set():
+                continue
+            try:
+                message = self.agent.countdown_announcement()
+            except Exception:  # noqa: BLE001 - an announcement must never end the chat
+                continue
+            if not message:
+                continue
+            print(f"\nNoria: {message}\nYou: ", end="", flush=True)
+            if self.speaker is not None:
+                try:
+                    self.speaker.feed(message)
+                    self.speaker.finish_turn()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
 def run_text_chat(
     *,
     model: str = DEFAULT_CHAT_MODEL,
@@ -74,6 +113,7 @@ def run_text_chat(
                                 voice_model_dir=voice_model_dir, speech_rate=speech_rate,
                                 tts_threads=tts_threads)
         _help(voice=False)
+        announcer = _Announcer(agent, speaker).start()
         while True:
             try:
                 text = input("You: ").strip()
@@ -90,12 +130,18 @@ def run_text_chat(
                 return 0
             if command == "continue" or not text:
                 continue
-            _respond_turn(agent, prepare_typed(text, diagnostics=diagnostics), diagnostics=diagnostics,
-                          speaker=speaker)
+            announcer.idle.clear()
+            try:
+                _respond_turn(agent, prepare_typed(text, diagnostics=diagnostics), diagnostics=diagnostics,
+                              speaker=speaker)
+            finally:
+                announcer.idle.set()
     except KeyboardInterrupt:
         print("\nChat ended.")
         return 0
     finally:
+        if "announcer" in locals():
+            announcer.stop()
         _close_speaker(speaker)
 
 

@@ -77,13 +77,23 @@ GROUP_KEYWORDS = {
                      "browser history", "chrome history", "brave history", "chrome extensions", "brave extensions",
                      "browser extensions", "extensions page", "chrome downloads", "brave downloads", "bookmarks",
                      "bookmark manager", "chrome's", "brave's", "browser's"),
+    # Timers, alarms and reminders (reminder).
+    "timers": ("timer", "timers", "alarm", "alarms", "remind me", "reminder", "reminders", "wake me up"),
+    # Quick toggles (quick_setting): dark mode, Bluetooth, Wi-Fi; pages for night light, do not disturb, airplane.
+    "toggles": ("dark mode", "light mode", "dark theme", "night light", "do not disturb", "airplane mode",
+                "flight mode", "bluetooth", "wifi", "wi-fi"),
+    # Text on screen or clipboard (read_text, paste_text): run by the host from the words.
+    "text": (),
+    "routines": (),
+    # The user's voice notes (notes).
+    "notes": ("note", "notes", "noted"),
     # "play X" in one step (youtube_play, spotify_search): run by the host from the words alone, never offered
     # to the model (it has youtube search and play_result).
     "play": (),
     # Bare "pause"/"play" stay with the media keys (which pause YouTube too); "pause the video" adds youtube.
 }
 # "ui" first: its click and set_field must survive the cap in "open X, click Y" requests.
-GROUP_ORDER = ("page", "ui", "apps", "appcmd", "files", "uninstall", "latest", "input", "browser", "browserpages", "play", "windows", "system", "audio", "display", "power",
+GROUP_ORDER = ("page", "ui", "apps", "appcmd", "files", "uninstall", "latest", "input", "browser", "browserpages", "play", "timers", "notes", "toggles", "text", "routines", "windows", "system", "audio", "display", "power",
                "web", "knowledge", "undo", "settings", "memory")
 
 _PATTERNS = {group: re.compile(r"\b(?:" + "|".join(re.escape(word) for word in words) + r")\b", re.IGNORECASE)

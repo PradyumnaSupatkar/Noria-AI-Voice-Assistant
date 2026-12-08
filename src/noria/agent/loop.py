@@ -637,10 +637,13 @@ class AgentEngine:
         self._held_speech: list | None = None  # Whole replies held until the turn ends (respond quiet_actions).
         self._last_groups: tuple = ()  # A follow-up with no keyword ("check again") reuses these.
         self._asked_after: tuple = ()  # Requests that ended in a question from Noria (newest last).
+        self._text_result: str | None = None  # The last rewrite or translation ("paste it" puts it back).
+        self._last_outcome = None  # What the last tool run returned (its data, for host routes that use it).
         self._awaiting_text: str | None = None  # Dictation waiting for the answer to "Which app?".
         self.last_memory: tuple[str, ...] = ()  # Memory facts given to the model for the last request (--diagnostics).
         self.clock = clock
         self.now = now if now is not None else (lambda: datetime.now().astimezone())
+        self.context.now_fn = self.now
 
     @property
     def awaiting_app(self) -> bool:
@@ -682,7 +685,13 @@ class AgentEngine:
         return f"Cancelled. Nothing was {_PAST_VERB.get(verb, verb + 'd')}."
 
     def countdown_announcement(self) -> str | None:
-        """The next spoken countdown reminder, if one is due (polled by hands-free)."""
+        """The next spoken countdown reminder, or a timer, alarm or reminder that is due (polled by the front
+        ends)."""
+        if self.context.reminders is not None:
+            from noria.tools.reminders import announcement
+            fired = self.context.reminders.due(self.context.desktop.monotonic())
+            if fired:
+                return " ".join(announcement(item) for item in fired)
         countdown = self.context.countdown
         if countdown is None:
             return None
@@ -720,7 +729,11 @@ class AgentEngine:
         play a short sound instead. Answers, questions, confirmations and failures are always spoken."""
         self._held_speech = [] if quiet_actions and on_speech is not None else None
         try:
-            result = self._respond(text, on_text=on_text, on_speech=on_speech)
+            routine = self._routine_named(text)
+            if routine is not None:
+                result = self._run_routine(routine, on_text=on_text, on_speech=on_speech)
+            else:
+                result = self._respond(text, on_text=on_text, on_speech=on_speech)
         finally:
             held, self._held_speech = self._held_speech, None
         if held is not None:
@@ -734,6 +747,45 @@ class AgentEngine:
         asked = result.outcome in {"clarify", "confirm"} or result.text.rstrip().endswith("?")
         self._asked_after = ((*self._asked_after[-1:], text.strip()) if asked else ())
         return result
+
+    def _routine_named(self, text: str) -> dict | None:
+        """The saved routine this whole utterance runs ("start work"); never while a question is open."""
+        if "routine" not in self.registry.names or self.pending is not None or self.countdown_active:
+            return None
+        if self._awaiting_text is not None or wants_no_action(text):
+            return None
+        from noria.tools.routines import routine_to_run
+        return routine_to_run(text, self.context)
+
+    def _run_routine(self, routine: dict, *, on_text=None, on_speech=None) -> AgentTurnResult:
+        """Each step as if the user had said it, with every check it would get alone; a step that asks
+        something, is refused or fails ends the routine there (its question is the last thing said)."""
+        steps, results = routine["steps"], []
+        for number, step in enumerate(steps):
+            if results and on_text is not None:
+                on_text(" ")
+            step_result = self._respond(step, on_text=on_text, on_speech=on_speech)
+            results.append(step_result)
+            if step_result.asked_question:
+                break
+            failed = step_result.task is not None and any(
+                op.status in {"failed", "denied", "invalid"} for op in step_result.task.operations)
+            if failed or not step_result.ok or step_result.outcome in {"error", "declined", "limit"}:
+                left = len(steps) - number - 1
+                if left:
+                    note = f" Stopped the {routine['name']} routine there; {left} step{'s' if left != 1 else ''} not run."
+                    if on_text is not None:
+                        on_text(note)
+                    if on_speech is not None:
+                        on_speech(note)
+                    results.append(replace(step_result, text=note.strip()))
+                break
+        last = results[-1]
+        return replace(last, text=" ".join(r.text for r in results if r.text).strip(),
+                       requests=sum(r.requests for r in results),
+                       total_seconds=sum(r.total_seconds for r in results),
+                       first_token_seconds=results[0].first_token_seconds,
+                       detail="\n".join(r.detail for r in results if r.detail) or None)
 
     def _respond(self, text: str, *, on_text=None, on_speech=None) -> AgentTurnResult:
         self.last_memory = ()
@@ -892,6 +944,11 @@ class AgentEngine:
     def _routes(self, text: str, emit, result, *, literal: bool = True) -> AgentTurnResult | None:
         """The requests the host handles itself, without the model; None for any other. ``literal``: these are the user's
         own words (not the resolved request), so dictated text may be taken from them."""
+        if self._text_result and "paste_text" in self.registry.names:
+            from noria.tools.text import PASTE_ROUTE
+            if PASTE_ROUTE.match(spoken_core(text)):
+                # "paste it" right after a rewrite: that text, never "What should I write?".
+                return self._feature_route(text, emit, result)
         if "type_text" in self.registry.names and not wants_no_action(text):
             from noria.tools.input import reference_write
             place = reference_write(text, self.context)
@@ -934,6 +991,9 @@ class AgentEngine:
         if capability_question(text) and not wants_no_action(text):
             # "what can you do in youtube?": from the registered tools, never the model's guess (live: "Okay.").
             return self._host_answer(text, capability_answer(text, self.registry, self.context), emit, result)
+        routed = self._feature_route(text, emit, result)
+        if routed is not None:
+            return routed
         routed = self._media_route(text, emit, result)
         if routed is not None:
             return routed
@@ -1815,6 +1875,122 @@ class AgentEngine:
         request = "asked" if self._commanded_request(turn) and not turn.offer_mode else "unsure"
         return {"function": {"name": name, "arguments": {**args, "request": request}}}
 
+    def _feature_route(self, text: str, emit, result) -> AgentTurnResult | None:
+        """Requests the words fully describe, done by code: timers and reminders, math, notes, quick toggles,
+        text actions and reading the screen. Every tool call goes through the usual policy."""
+        if wants_no_action(text):
+            return None
+        core = spoken_core(text)
+        if "routine" in self.registry.names:
+            from noria.tools.routines import routine_route
+            args = routine_route(text)
+            if args is not None:
+                return self._host_call(text, "routine", {**args, "request": "asked"}, ("routines",), emit, result)
+        if "read_text" in self.registry.names:
+            from noria.tools.text import PASTE_ROUTE, text_route
+            if self._text_result and PASTE_ROUTE.match(core):
+                # "paste it": the last rewrite or translation goes back where its text came from.
+                return self._host_call(text, "paste_text", {"text": self._text_result, "request": "asked"},
+                                       ("text",), emit, result)
+            task = text_route(core)
+            if task is not None:
+                handled = self._text_task(text, task, emit, result)
+                if handled is not None:
+                    return handled
+        # "how do I turn on dark mode?" asks for an explanation: only reading routes (lists, status, search)
+        # and answers run then, never a change.
+        explaining = wants_explanation(text)
+        if "reminder" in self.registry.names:
+            from noria.tools.reminders import reminder_route
+            args = reminder_route(core, self.now())
+            if args is not None and not (explaining and args.get("action") != "list"):
+                return self._host_call(text, "reminder", {**args, "request": "asked"}, ("timers",), emit, result)
+        if "quick_setting" in self.registry.names:
+            from noria.tools.toggles import toggle_route
+            args = toggle_route(core)
+            if args is not None and not (explaining and args.get("state") != "status"):
+                return self._host_call(text, "quick_setting", {**args, "request": "asked"}, ("toggles",), emit,
+                                       result)
+        if "notes" in self.registry.names:
+            from noria.tools.notes import notes_route
+            args = notes_route(core)
+            if args is not None and not (explaining and args.get("action") in ("add", "open")):
+                return self._host_call(text, "notes", {**args, "request": "asked"}, ("notes",), emit, result)
+        from noria.tools.calc import calc_answer
+        answer = calc_answer(core, self.now())
+        if answer is not None:
+            return self._host_answer(text, answer, emit, result)  # Exact, from code; never the model's guess.
+        return None
+
+    def _text_task(self, text: str, task: dict, emit, result) -> AgentTurnResult | None:
+        """Read the selection, clipboard or screen (read_text, through the policy), then one model call that
+        treats the text as data; "read it" needs no model. A rewrite can be pasted back ("and replace it",
+        or "paste it" next)."""
+        from noria.tools.text import MAX_READ_ALOUD, REWRITES, SYSTEM, instruction
+        source = task["source"]
+        args = {"source": "selection" if source == "screen_or_selection" else source, "request": "asked"}
+        if source == "screen_or_selection":
+            args["fallback"] = "screen"
+        turn = _Turn(text, ("read_text",), [], groups=("text",))
+        self._last_groups = ("text",)
+        turn.messages.append({"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "read_text", "arguments": args}}]})
+        stop = self._handle_call(turn, "read_text", args)
+        if stop is not None:
+            emit(stop[1])
+            self._remember(text, stop[1], turn)
+            return result(stop[0], stop[0], turn, status="waiting")
+        op = turn.operations[-1]
+        if op.status != "ok" and source == "screen":
+            return None  # No text recognised: the model reads the window's controls instead, as before.
+        if op.status != "ok":
+            emit(op.message)
+            self._remember(text, op.message, turn)
+            return result("answer", "host-reply", turn)
+        data = getattr(self._last_outcome, "data", None) or {}
+        content, where = data.get("untrusted_text", ""), data.get("source", source)
+        note = " (That was from your clipboard, since nothing was selected.)" if (
+            where == "clipboard" and source != "clipboard") else ""
+        if task["task"] == "read":
+            reply = content if len(content) <= MAX_READ_ALOUD else content[:MAX_READ_ALOUD].rsplit(" ", 1)[0] + "..."
+            emit(reply)
+            self._remember(text, reply[:300], turn)
+            return result("answer", "host-reply", turn)
+        ask = instruction(task["task"], language=task.get("language", ""), question=text)
+        messages = [{"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": f"{ask}\n\n<<<TEXT\n{content}\nTEXT>>>"}]
+        try:
+            answer, _completion, *_rest = self._model_round(messages, None, None)
+        except (OllamaError, OSError) as exc:
+            reply = f"I read the text but couldn't work on it: {exc}"
+            emit(reply)
+            return result("answer", "host-reply", turn, ok=False)
+        reply = re.sub(r"^\s*<<<TEXT\s*|\s*TEXT>>>\s*$", "", strip_emoji(answer)).strip()
+        reply = reply or "I couldn't do that with this text."
+        if task["task"] not in REWRITES:
+            emit(reply + note)
+            self._remember(text, reply[:300], turn)
+            return result("answer", "host-reply", turn)
+        self._text_result = reply
+        if task.get("paste") and "paste_text" in self.registry.names:
+            pasted = {"text": reply, "request": "asked"}
+            turn.messages.append({"role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "paste_text", "arguments": pasted}}]})
+            stop = self._handle_call(turn, "paste_text", pasted)
+            last = turn.operations[-1]
+            if stop is None and last.status in {"ok", "unverified"}:
+                emit(reply, spoken="Done. I replaced the text.")
+                self._remember(text, "Replaced the text with: " + reply[:300], turn)
+                return result("action", "host-reply", turn)
+            emit(f"{reply} {stop[1] if stop is not None else last.message}")
+            self._remember(text, reply[:300], turn)
+            return result("answer", "host-reply", turn)
+        emit(reply + note)
+        if where == "selection":
+            emit("Say 'paste it' to put it in place of the selection.", segment=True)
+        self._remember(text, reply[:300], turn)
+        return result("answer", "host-reply", turn)
+
     def _host_answer(self, text: str, reply: str, emit, result) -> AgentTurnResult:
         emit(reply)
         self._remember(text, reply)
@@ -2253,6 +2429,7 @@ class AgentEngine:
         except Exception:
             what = tool.describe(args) if tool.describe is not None else tool.name.replace("_", " ")
             return ToolOutcome("failed", f"Sorry, something went wrong, so I couldn't {what}.")
+        self._last_outcome = outcome
         if outcome.undo is not None and outcome.succeeded:
             self.context.undo.push(outcome.undo)
         if tool.group != "knowledge":

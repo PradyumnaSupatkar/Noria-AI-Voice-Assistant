@@ -23,10 +23,16 @@ def build_registry(*, lookup: bool = True, wikipedia=None, memory: bool = True) 
     from .youtube import youtube, youtube_latest
     from .browserpage import browser_page
     from .play import PLAY_TOOLS
+    from .reminders import reminder
+    from .notes import notes
+    from .toggles import quick_setting
+    from .text import TEXT_TOOLS
+    from .routines import routine
+    from .calc import calc_answer  # noqa: F401 - host-only (no tool); imported so a broken module fails early
     tools = [launch_app, type_text, undo_last, close_app, force_quit_app, list_windows, window_action,
              read_window, click, set_field, press_shortcut, scroll, get_time, get_battery, device_status, volume, media, brightness, lock_screen, power,
              open_url, web_search, youtube, open_settings, *FILE_TOOLS, uninstall_app, youtube_latest, app_command, *PAGE_TOOLS, edit_line,
-             browser_page, *PLAY_TOOLS]
+             browser_page, *PLAY_TOOLS, reminder, notes, quick_setting, *TEXT_TOOLS, routine]
     if lookup:
         from .knowledge import make_look_up
         tools.append(make_look_up(wikipedia))

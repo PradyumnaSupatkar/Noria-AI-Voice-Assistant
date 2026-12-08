@@ -136,7 +136,7 @@ class DenialTests(unittest.TestCase):
             self.assertEqual(denied_tool(text, self.registry, self.context), tool, text)
 
     def test_true_and_safety_denials_stay(self):
-        for text in ("I cannot send emails.", "I cannot set a timer.", "I cannot type passwords.", "I cannot delete system files.",
+        for text in ("I cannot send emails.", "I cannot book a flight.", "I cannot type passwords.", "I cannot delete system files.",
                      "I cannot open the terminal.", "I cannot fill in card codes.", "I cannot print this page.",
                      "I cannot close Paint because it is not open.", "I cannot change the default browser."):
             self.assertIsNone(denied_tool(text, self.registry, self.context), text)

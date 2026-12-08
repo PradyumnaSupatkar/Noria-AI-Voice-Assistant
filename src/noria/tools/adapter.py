@@ -150,6 +150,34 @@ class Desktop(ABC):
         (tools.browserpage.allowed_url). Not abstract: older adapters just cannot."""
         raise NotImplementedError("This desktop cannot open browser pages.")
 
+    def read_clipboard_text(self) -> str | None:
+        """The clipboard's text, or None. Not abstract."""
+        raise NotImplementedError("This desktop cannot read the clipboard.")
+
+    def copy_selection(self, handle: int) -> str | None:
+        """The text selected in window ``handle`` (Ctrl+C, then the clipboard put back), or None. Not abstract."""
+        raise NotImplementedError("This desktop cannot copy a selection.")
+
+    def paste_text(self, handle: int, text: str) -> bool:
+        """Paste ``text`` into window ``handle`` (clipboard and Ctrl+V, the clipboard put back). Not abstract."""
+        raise NotImplementedError("This desktop cannot paste.")
+
+    def read_screen_text(self, handle: int) -> str | None:
+        """The words shown in window ``handle``, by Windows' offline text recognition. Not abstract."""
+        raise NotImplementedError("This desktop cannot read the screen.")
+
+    def get_toggle(self, setting: str) -> bool | None:
+        """dark_mode | bluetooth | wifi: True when on, None when unknown. Not abstract."""
+        raise NotImplementedError("This desktop cannot read quick settings.")
+
+    def set_toggle(self, setting: str, on: bool) -> bool | None:
+        """Switch dark_mode | bluetooth | wifi; returns the state read back afterwards (None: unknown)."""
+        raise NotImplementedError("This desktop cannot switch quick settings.")
+
+    def open_notes_file(self, path: str) -> None:
+        """Open Noria's notes.txt (in its data folder, nothing else) in the default text editor. Not abstract."""
+        raise NotImplementedError("This desktop cannot open the notes file.")
+
     def open_app_uri(self, uri: str) -> None:
         """Open one allowlisted app link (tools.play.allowed_uri, e.g. spotify:search:...). Not abstract."""
         raise NotImplementedError("This desktop cannot open app links.")
