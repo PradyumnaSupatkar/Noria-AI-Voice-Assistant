@@ -145,6 +145,15 @@ class Desktop(ABC):
         """Start VS Code (``entry``) with these folders and files open. Not abstract: only VS Code."""
         raise NotImplementedError("This desktop cannot open files in an editor.")
 
+    def open_browser_page(self, url: str, browser: AppEntry) -> None:
+        """Start ``browser`` (Chrome, Brave or Edge) on one of its own allowlisted pages
+        (tools.browserpage.allowed_url). Not abstract: older adapters just cannot."""
+        raise NotImplementedError("This desktop cannot open browser pages.")
+
+    def open_app_uri(self, uri: str) -> None:
+        """Open one allowlisted app link (tools.play.allowed_uri, e.g. spotify:search:...). Not abstract."""
+        raise NotImplementedError("This desktop cannot open app links.")
+
     def open_settings(self, uri: str) -> None:
         """Open one allowlisted ms-settings: page (tools.settings.URIS). Not abstract, so older
         adapters keep working; they just cannot open Settings."""

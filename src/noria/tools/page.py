@@ -460,7 +460,16 @@ def page_route(text: str, *, browser_in_front: bool = False) -> tuple[str, dict]
     """(tool, args) for "click X on this page", "type X into the Y field on this page", "scroll down this page".
     With a connected browser in front, "on this page" may be left out: "click sign in" means that page."""
     if browser_in_front and not re.search(_ON_PAGE, text):
-        return page_route(text.rstrip(" .!?") + " on this page")
+        # Said without "on this page": only a click on something the page shows. "open X" is an app or a site
+        # ("open spotify"), and a request naming another place ("click file in vscode") is that window's.
+        plain = " ".join(text.replace("’", "'").split()).rstrip(" .!?")
+        if re.match(r"^\W*(?:please\s+)?(?:open|select)\b", plain, re.I):
+            return None
+        verb = re.match(r"^\W*(?:please\s+)?(?:click|tap|press)\s+(?:on\s+)?(?P<rest>.+)$", plain, re.I)
+        if verb and re.search(r"\s(?:in|on|inside|within)\s+(?:the\s+|my\s+)?[\w.&'+-]{2,}(?:\s+[\w.&'+-]+){0,3}$",
+                              verb.group("rest"), re.I):
+            return None
+        return page_route(plain + " on this page")
     text = " ".join(text.replace("\u2019", "'").split())
     match = _SCROLL_ROUTE.match(text)
     if match:

@@ -441,9 +441,14 @@ def _seen(read: UiRead | None) -> str:
 
 
 def _pick(found: list[dict]) -> list[dict]:
-    """A just-opened menu or flyout wins over the window behind it."""
+    """A just-opened menu or flyout wins over the window behind it. Copies of one harmless control (the same
+    name and role, as Spotify's Liked Songs in the sidebar and the list) are one choice: the first is used.
+    Risky names still ask which one, since two Delete buttons usually act on different things."""
     popup = [r for r in found if r.get("popup")]
-    return popup or found
+    found = popup or found
+    if len(found) > 1 and len({(r["name"], r["role"]) for r in found}) == 1             and control_risk(found[0]["name"])[0] == SAFE:
+        return found[:1]
+    return found
 
 
 def _reveal(context: ToolContext, window: Window, read: UiRead, field: bool) -> UiRead | None:
@@ -664,6 +669,19 @@ def _click_action(row: dict, args: dict) -> str | None:
     if "expand" in actions:
         return "collapse" if row.get("expanded") else "expand"
     return None
+
+
+def click_visible(args: dict, context: ToolContext) -> dict | None:
+    """The click route's arguments, with the name as the window shows it, when the window in front (or the one
+    named) shows exactly one such control; else None, and the model takes the request (a control inside a menu
+    needs the menu opened first; several matches need a question)."""
+    try:
+        target = _resolve(args, context, _clickable, "control", act=False)
+    except Exception:  # noqa: BLE001 - the model still has the request
+        return None
+    if target.row is None or target.decision is not None or target.failure or not target.row.get("name"):
+        return None
+    return {**args, "control": target.row["name"]}
 
 
 def _click_target(args: dict, context: ToolContext, *, fresh: bool = False) -> Target:
@@ -936,6 +954,10 @@ _LEAD = r"^\W*(?:(?:hey\s+)?noria\W+)?(?:please\s+)?(?:(?:can|could|would)\s+you
 _WINDOW = r"(?:\s+(?:in|on)\s+(?:the\s+)?(?P<window>[\w &'.+-]{2,40}?)(?:\s+(?:window|app))?)?"
 _SCROLL_ROUTE = re.compile(_LEAD + r"scroll\s+(?P<direction>up|down|left|right)(?:\s+(?:a\s+(?:bit|little)|some(?:\s+more)?|"
                            r"more|again))?" + _WINDOW + r"\W*$", re.I)
+_CLICK_ROUTE = re.compile(_LEAD + r"(?:click|tap)\s+(?:on\s+)?(?:the\s+)?(?P<control>[^,;]{1,60}?)"
+                          r"(?:\s+(?P<role>button|tab|link|menu\s+item|menu|check\s*box|option))?" + _WINDOW + r"\W*$", re.I)
+_VAGUE_CONTROL = frozenset({"it", "that", "this", "something", "here", "there", "anything", "a button", "a link",
+                            "the button", "button", "link", "one", "that one", "this one", "ok then"})
 _SEARCH_SETTINGS = re.compile(_LEAD + r"search\s+(?:for\s+)?(?P<text>.{1,80}?)\s+in\s+(?:the\s+)?(?:windows\s+)?settings"
                               r"(?:\s+(?:app|window))?\W*$", re.I)
 _PUT_IN_FIELD = re.compile(_LEAD + r"(?:put|type|enter|write)\s+(?P<text>.{1,120}?)\s+(?:in|into)\s+(?:the\s+)?"
@@ -953,6 +975,19 @@ def window_route(text: str) -> tuple[str, dict] | None:
         if match.group("window"):
             args["window"] = match.group("window")
         return "scroll", args
+    match = _CLICK_ROUTE.match(text)
+    if match:
+        # "click Send", "click the Play button in Spotify": the control in the window in front (or the one named),
+        # through UI Automation, so Electron apps and the browser's own pages work too; the click policy decides.
+        control = match.group("control").strip(" .\"'")
+        if not control or control.casefold() in _VAGUE_CONTROL or re.search(r"\b(?:and|then)\b", control, re.I):
+            return None
+        args = {"control": control}
+        if match.group("role"):
+            args["role"] = " ".join(match.group("role").casefold().split()).replace("checkbox", "check box")
+        if match.group("window"):
+            args["window"] = match.group("window")
+        return "click", args
     match = _SEARCH_SETTINGS.match(text) or _PUT_IN_FIELD.match(text)
     if match is None:
         return None

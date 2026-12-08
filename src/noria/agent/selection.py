@@ -72,14 +72,22 @@ GROUP_KEYWORDS = {
                 "result", "results", "next video", "previous video", "channel",
                 # Seeking is said without naming the video: "skip ahead 30 seconds", "jump to 1:30".
                 "skip ahead", "skip forward", "skip back", "go forward", "minute mark", "seconds", "jump"),
+    # The browser's own pages (browser_page): settings, history, downloads, extensions, bookmarks.
+    "browserpages": ("chrome settings", "brave settings", "edge settings", "browser settings", "browsing history",
+                     "browser history", "chrome history", "brave history", "chrome extensions", "brave extensions",
+                     "browser extensions", "extensions page", "chrome downloads", "brave downloads", "bookmarks",
+                     "bookmark manager", "chrome's", "brave's", "browser's"),
+    # "play X" in one step (youtube_play, spotify_search): run by the host from the words alone, never offered
+    # to the model (it has youtube search and play_result).
+    "play": (),
     # Bare "pause"/"play" stay with the media keys (which pause YouTube too); "pause the video" adds youtube.
 }
 # "ui" first: its click and set_field must survive the cap in "open X, click Y" requests.
-GROUP_ORDER = ("page", "ui", "apps", "appcmd", "files", "uninstall", "latest", "input", "browser", "windows", "system", "audio", "display", "power",
+GROUP_ORDER = ("page", "ui", "apps", "appcmd", "files", "uninstall", "latest", "input", "browser", "browserpages", "play", "windows", "system", "audio", "display", "power",
                "web", "knowledge", "undo", "settings", "memory")
 
 _PATTERNS = {group: re.compile(r"\b(?:" + "|".join(re.escape(word) for word in words) + r")\b", re.IGNORECASE)
-             for group, words in GROUP_KEYWORDS.items()}
+             for group, words in GROUP_KEYWORDS.items() if words}  # No words: a host-only group.
 # A bare domain ("open bbc.co.uk") also selects the web tools.
 _DOMAIN = re.compile(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|gov|edu|co|uk|in|de|dev|app|info|ai|me|tv)\b",
                      re.IGNORECASE)
@@ -281,7 +289,7 @@ def matched_groups(text: str) -> tuple[str, ...]:
     text = correct_spelling(text.replace("’", "'"))
     files_text = _NOT_FILES.sub(" ", text)
     return tuple(group for group in GROUP_ORDER
-                 if (_PATTERNS[group].search(files_text if group in {"files", "uninstall"} else text)
+                 if (group in _PATTERNS and _PATTERNS[group].search(files_text if group in {"files", "uninstall"} else text)
                      and not (group in {"files", "uninstall"} and _UI_PRESS.search(text)))
                  or (group == "web" and _DOMAIN.search(text))
                  or (group == "display" and _SCREEN_LEVEL.search(text))

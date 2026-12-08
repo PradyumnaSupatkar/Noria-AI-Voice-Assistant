@@ -42,7 +42,8 @@ class RegistryTests(unittest.TestCase):
                                                "recall", "find_files", "list_folder", "open_file", "open_folder",
                                                "create_folder", "create_file", "rename_file", "move_file", "copy_file",
                                                "delete_file", "uninstall_app", "youtube_latest", "app_command",
-                                               "read_page", "click_page", "fill_page", "scroll_page", "navigate", "edit_line"})
+                                               "read_page", "click_page", "fill_page", "scroll_page", "navigate", "edit_line",
+                                               "browser_page", "youtube_play", "spotify_search"})
         disruptive = {"force_quit_app", "power", "delete_file"}  # forget is tier 2 only for target "all".
         for name in registry.names:
             self.assertEqual(registry.get(name).tier_for({"action": "sleep"}, None) > SAFE, name in disruptive, name)

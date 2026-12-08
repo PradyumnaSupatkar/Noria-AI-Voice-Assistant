@@ -362,7 +362,13 @@ def _run(args: dict, context: ToolContext) -> ToolOutcome:
             # A new search opens in the browser the user's words or memory route YouTube to.
             from .web import browser_choice
             prefer = browser_choice({}, context, "youtube.com")
-            result = bridge.youtube(action, payload, prefer=prefer.casefold() if prefer else None)
+            from .page import _bridge_name
+            wanted = _bridge_name(prefer)
+            if prefer and wanted not in getattr(bridge, "connected", ()):
+                # The user's browser for YouTube ("always open youtube in brave") has no extension connection:
+                # open it there, never in the browser that happens to be connected (live: Chrome instead).
+                raise BridgeUnavailable("preferred browser not connected")
+            result = bridge.youtube(action, payload, prefer=wanted)
         else:
             result = bridge.youtube(action, payload)
     except BridgeUnavailable:

@@ -63,6 +63,8 @@ class FakeDesktop(Desktop):
         self.power: list[tuple[str, int]] = []
         self.scheduled: str | None = None
         self.opened_urls: list[str] = []
+        self.browser_pages: list[tuple[str, str]] = []
+        self.app_uris: list[str] = []
         self.url_browsers: list[str | None] = []  # None: the default browser
         self.settings_opened: list[str] = []      # ms-settings: URIs
         self.controls: dict[int, list[dict]] = {}
@@ -268,6 +270,18 @@ class FakeDesktop(Desktop):
     def open_url(self, url: str, browser=None) -> None:
         self.opened_urls.append(url)
         self.url_browsers.append(browser.name if browser is not None else None)
+
+    def open_browser_page(self, url: str, browser) -> None:
+        from .browserpage import allowed_url
+        if not allowed_url(url, browser.executable if browser is not None else None):
+            raise OSError("Only the allowlisted browser pages can be opened.")
+        self.browser_pages.append((url, browser.name))
+
+    def open_app_uri(self, uri: str) -> None:
+        from .play import allowed_uri
+        if not allowed_uri(uri):
+            raise OSError("Only allowlisted app links can be opened.")
+        self.app_uris.append(uri)
 
     def open_settings(self, uri: str) -> None:
         from .settings import URIS

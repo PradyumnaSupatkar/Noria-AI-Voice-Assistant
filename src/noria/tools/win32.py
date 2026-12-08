@@ -788,6 +788,25 @@ class Win32Desktop(Desktop):
         time.sleep(.3)  # Let the app react before the result is read.
         return sent
 
+    def open_browser_page(self, url: str, browser: AppEntry) -> None:
+        from .browserpage import allowed_url
+        executable = browser.executable if browser is not None else None
+        if not allowed_url(url, executable):  # Fixed pages only; never an address the model or a page wrote.
+            raise OSError("Only the allowlisted browser pages can be opened.")
+        shell32 = ctypes.WinDLL("shell32")
+        shell32.ShellExecuteW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                          wintypes.LPCWSTR, ctypes.c_int]
+        shell32.ShellExecuteW.restype = ctypes.c_void_p
+        # The browser's own executable with the page as its only argument; no shell is involved.
+        if (shell32.ShellExecuteW(None, "open", executable, url, None, 1) or 0) <= 32:
+            raise OSError("The browser could not be started.")
+
+    def open_app_uri(self, uri: str) -> None:
+        from .play import allowed_uri
+        if not allowed_uri(uri):
+            raise OSError("Only allowlisted app links can be opened.")
+        os.startfile(uri)
+
     def open_settings(self, uri: str) -> None:
         from .settings import URIS
         if uri not in URIS:  # Fixed pages only; never a URI the model wrote.

@@ -21,9 +21,12 @@ def build_registry(*, lookup: bool = True, wikipedia=None, memory: bool = True) 
     from .ui import click, press_shortcut, read_window, scroll, set_field
     from .windows import list_windows, window_action
     from .youtube import youtube, youtube_latest
+    from .browserpage import browser_page
+    from .play import PLAY_TOOLS
     tools = [launch_app, type_text, undo_last, close_app, force_quit_app, list_windows, window_action,
              read_window, click, set_field, press_shortcut, scroll, get_time, get_battery, device_status, volume, media, brightness, lock_screen, power,
-             open_url, web_search, youtube, open_settings, *FILE_TOOLS, uninstall_app, youtube_latest, app_command, *PAGE_TOOLS, edit_line]
+             open_url, web_search, youtube, open_settings, *FILE_TOOLS, uninstall_app, youtube_latest, app_command, *PAGE_TOOLS, edit_line,
+             browser_page, *PLAY_TOOLS]
     if lookup:
         from .knowledge import make_look_up
         tools.append(make_look_up(wikipedia))

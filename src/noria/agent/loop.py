@@ -949,6 +949,13 @@ class AgentEngine:
                 # first search result played instead, a year old).
                 return self._host_call(text, "youtube_latest", {"query": latest, "request": "asked"}, ("latest",),
                                        emit, result)
+        if "youtube_play" in self.registry.names and not wants_no_action(text) and not wants_explanation(text):
+            from noria.tools.play import play_route
+            play = play_route(text)
+            if play is not None and play[0] in self.registry.names and not self._installed_app(play[1]["query"]):
+                # "play lofi hip hop": search and play the first video in one step; "on spotify": Spotify's own
+                # search. An installed app's name ("play minecraft") stays the model's call (launch it).
+                return self._host_call(text, play[0], {**play[1], "request": "asked"}, ("play",), emit, result)
         if "delete_file" in self.registry.names and re.search(
                 r"\bempty\b[^.?!]*\b(?:recycle\s*bin|trash|bin)\b", text, re.I) and not wants_explanation(text):
             from noria.tools.files import EMPTY_BIN
@@ -980,9 +987,24 @@ class AgentEngine:
                 # "what's on this page?": answered from a real read (names only), never guessed (benchmark: "I
                 # can't see the page" with read_page right there).
                 return self._host_call(text, "read_page", {}, ("page",), emit, result)
+        if "browser_page" in self.registry.names and not wants_no_action(text) and not wants_explanation(text):
+            from noria.tools.browserpage import browser_page_route
+            internal = browser_page_route(text)
+            if internal is not None and internal.get("refused"):
+                from noria.tools.browserpage import REFUSED_REASON
+                return self._host_answer(text, REFUSED_REASON, emit, result)
+            if internal is not None:
+                # "open chrome settings", "open my browsing history": the browser's own page, which no web
+                # address reaches; a fixed list, never passwords or payments.
+                return self._host_call(text, "browser_page", {**internal, "request": "asked"}, ("browserpages",), emit,
+                                       result)
         if "click_page" in self.registry.names and not wants_no_action(text) and not wants_explanation(text):
+            from noria.tools.browserpage import internal_page_in_front
             from noria.tools.page import browser_in_front, page_route
-            page_command = page_route(text, browser_in_front=browser_in_front(self.context))
+            # The browser's own pages (Settings, History) run no extension scripts: "click X" there goes to
+            # UI Automation (the window route below), not the page.
+            in_front = browser_in_front(self.context) and not internal_page_in_front(self.context)
+            page_command = page_route(text, browser_in_front=in_front)
             if page_command is not None:
                 # "click delete account on this page", "type Alex into the name field on this page": the words name
                 # the page action and its target; the web policy still decides (ask once / twice, sensitive, payment).
@@ -1012,7 +1034,11 @@ class AgentEngine:
                 # every argument, so the host calls it (live and benchmark: the model refused to scroll,
                 # or opened the Bluetooth page instead of searching).
                 tool_name, args = window_command
-                return self._host_call(text, tool_name, {**args, "request": "asked"}, ("ui",), emit, result)
+                if tool_name == "click":
+                    from noria.tools.ui import click_visible
+                    args = click_visible(args, self.context)
+                if args is not None:
+                    return self._host_call(text, tool_name, {**args, "request": "asked"}, ("ui",), emit, result)
         return None
 
     # -- acting on a reading of the request ---------------------------------------
