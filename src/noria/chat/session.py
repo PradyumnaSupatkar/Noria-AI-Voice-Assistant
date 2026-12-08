@@ -64,9 +64,27 @@ def _start_session(*, model: str, timeout: float, max_turns: int, max_chars: int
     if session is None:
         return None
     client, generation = session
-    return _start_agent(client, model=model, settings=generation, max_turns=max_turns, max_chars=max_chars,
-                        lookup=lookup, **({} if memory else {"memory": False}),
-                        **({} if interpret else {"interpret": False}), **({} if confident else {"confident": False}))
+    agent = _start_agent(client, model=model, settings=generation, max_turns=max_turns, max_chars=max_chars,
+                         lookup=lookup, **({} if memory else {"memory": False}),
+                         **({} if interpret else {"interpret": False}), **({} if confident else {"confident": False}))
+    if agent is not None:
+        _preload_in_background(client, model, generation)
+    return agent
+
+
+def _preload_in_background(client, model: str, settings: GenerationSettings) -> None:
+    """Load the model into Ollama while the user types or speaks the first request, so it does not pay for the
+    load (live: ~6 s). Same options as every request, so Ollama never reloads it; failures are left to that request."""
+    import threading
+
+    def load():
+        try:
+            client.preload(model, settings)
+        except Exception:  # noqa: BLE001 - the first request reports any real problem
+            pass
+
+    if hasattr(client, "preload"):
+        threading.Thread(target=load, name="noria-model-preload", daemon=True).start()
 
 
 def _respond_agent(agent, user_text: str, *, diagnostics: bool, speaker=None, wait_for_speech: bool = True):
