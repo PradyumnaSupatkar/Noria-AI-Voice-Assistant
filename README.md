@@ -385,6 +385,25 @@ Supported browsers:
 
 The extension requires Chromium 121 or newer.
 
+### Get the extension
+
+Either download it or use the copy in a clone:
+
+- **Download:** open the
+  [latest release](https://github.com/PradyumnaSupatkar/Noria-AI-Voice-Assistant/releases/latest),
+  download `noria-browser-bridge-<version>.zip` under
+  **Assets**, and extract it to a folder you will keep,
+  for example `%USERPROFILE%\Noria\noria-browser-bridge`.
+  The browser loads the extension from that folder, so
+  don't delete or move it afterwards.
+- **Clone:** use the `extension` directory inside the
+  cloned Noria repository.
+
+Both give the same extension ID, so the setup below is
+the same either way. To build the zip yourself, run
+`python tools/package_extension.py`; it is written to
+`dist\`.
+
 ### Chrome setup
 
 Register the native messaging host:
@@ -394,12 +413,19 @@ Register the native messaging host:
 ```
 
 1. Open `chrome://extensions`.
-2. Enable **Developer mode**.
+2. Enable **Developer mode** (top right).
 3. Select **Load unpacked**.
-4. Choose the `extension` directory inside the cloned
-   Noria repository.
-5. Verify that the extension ID matches the setup output.
+4. Choose the extracted `noria-browser-bridge` folder (the
+   one that contains `manifest.json`), or the `extension`
+   directory of your clone.
+5. Verify that the extension ID shown on its card is
+   `kcmoalhlocdallmnhgoedkadigealcjj`, matching the setup
+   output.
 6. Restart Noria.
+
+To update, extract the new release's zip over the same
+folder and select the reload button on the extension's
+card.
 
 Check browser connectivity:
 
