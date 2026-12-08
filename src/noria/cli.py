@@ -102,6 +102,13 @@ def _follow_up_seconds(value: str) -> float:
     return seconds
 
 
+def _conversation_seconds(value: str) -> float:
+    seconds = float(value)
+    if not isfinite(seconds) or not (seconds == 0 or 5 <= seconds <= 300):
+        raise argparse.ArgumentTypeError("must be 0 (one command per wake word) or finite between 5 and 300 seconds")
+    return seconds
+
+
 def run_handsfree(**options) -> int:
     """Load wake dependencies only for the explicitly selected hands-free mode."""
     from noria.handsfree import run_handsfree as run
@@ -398,6 +405,10 @@ def _parser() -> argparse.ArgumentParser:
     handsfree.add_argument("--follow-up", type=_follow_up_seconds, default=3.0, metavar="SECONDS",
                            help="after Noria asks a question, listen this long for an answer without the wake word; 0 disables; default: 3 "
                                 "(a yes/no confirmation always gets at least 8)")
+    # Mirrors noria.handsfree.CONVERSATION_SECONDS (tested).
+    handsfree.add_argument("--conversation", type=_conversation_seconds, default=30.0, metavar="SECONDS",
+                           help='after a command, keep taking commands without the wake word until you say "goodbye" '
+                                "or are quiet this long; 0 means one command per wake word; default: 30")
     handsfree.add_argument("--push-to-talk", type=_push_to_talk, default="auto", metavar="KEYS|auto|off",
                            help="global hotkey that starts listening like the wake word; auto (default) uses the first "
                                 "free one of ctrl+alt+space, ctrl+alt+q, ctrl+alt+f9; off disables")
@@ -621,7 +632,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 wake_cooldown=args.wake_cooldown, end_silence=args.end_silence,
                 initial_timeout=args.initial_timeout, max_utterance=args.max_utterance,
                 pre_roll=args.pre_roll, vad_threshold=args.vad_threshold,
-                follow_up=args.follow_up, push_to_talk=args.push_to_talk, preload=True,
+                follow_up=args.follow_up, conversation=args.conversation, push_to_talk=args.push_to_talk, preload=True,
             )
         if args.command == "setup-browser":
             from noria.browser.setup import run as setup_browser

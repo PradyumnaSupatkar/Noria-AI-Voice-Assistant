@@ -592,6 +592,7 @@ class AgentTurnResult:
     task: AgentTask | None = None
     tool_result: None = None
     detail: str | None = None   # Shown on screen after the reply, never spoken (e.g. text to type).
+    quiet: bool = False         # A finished action with nothing to tell: printed, but not spoken (quiet_actions).
 
     @property
     def asked_question(self) -> bool:
@@ -633,6 +634,7 @@ class AgentEngine:
         self.registry, self.context = registry, context
         self.conversation = conversation if conversation is not None else Conversation(system_prompt=SYSTEM_PROMPT)
         self.gate = ConfirmationGate()
+        self._held_speech: list | None = None  # Whole replies held until the turn ends (respond quiet_actions).
         self._last_groups: tuple = ()  # A follow-up with no keyword ("check again") reuses these.
         self._asked_after: tuple = ()  # Requests that ended in a question from Noria (newest last).
         self._awaiting_text: str | None = None  # Dictation waiting for the answer to "Which app?".
@@ -709,10 +711,24 @@ class AgentEngine:
 
     # -- one user utterance -------------------------------------------------
 
-    def respond(self, text: str, *, on_text=None, on_speech=None) -> AgentTurnResult:
+    def respond(self, text: str, *, on_text=None, on_speech=None, quiet_actions: bool = False) -> AgentTurnResult:
         """``on_text`` gets the reply as printed; ``on_speech`` (when given) gets what is spoken, which for a
-        host-handled action is a short confirmation ("Paused.") instead of the full sentence."""
-        result = self._respond(text, on_text=on_text, on_speech=on_speech)
+        host-handled action is a short confirmation ("Paused.") instead of the full sentence.
+
+        ``quiet_actions``: a turn that only did what was asked, with nothing to report (every step worked, no
+        question, no information), is printed but not spoken, and the result says ``quiet``; the front end may
+        play a short sound instead. Answers, questions, confirmations and failures are always spoken."""
+        self._held_speech = [] if quiet_actions and on_speech is not None else None
+        try:
+            result = self._respond(text, on_text=on_text, on_speech=on_speech)
+        finally:
+            held, self._held_speech = self._held_speech, None
+        if held is not None:
+            if self._quiet(result):
+                result = replace(result, quiet=True)
+            else:
+                for chunk in held:
+                    on_speech(chunk)
         # When Noria ended with a question, the next request answers it: keep this request (and
         # what it answered) so dictated text in it still counts as the user's own words.
         asked = result.outcome in {"clarify", "confirm"} or result.text.rstrip().endswith("?")
@@ -738,7 +754,11 @@ class AgentEngine:
             if on_text is not None:
                 on_text(chunk)
             if on_speech is not None:
-                on_speech(space + spoken if spoken else chunk)
+                said = space + spoken if spoken else chunk
+                if segment and self._held_speech is not None:
+                    self._held_speech.append(said)  # A whole reply: spoken after the turn, unless it is quiet.
+                else:
+                    on_speech(said)
 
         def result(outcome, stage, turn, *, ok=True, error=None, status="done", reason=None):
             task = None if turn is None else AgentTask(turn.request, turn.decisions, tuple(turn.operations), status, reason)
@@ -996,6 +1016,25 @@ class AgentEngine:
         return None
 
     # -- acting on a reading of the request ---------------------------------------
+
+    _NOT_QUIET = re.compile(r"\b(?:can't|cannot|couldn't|could\s+not|unable|not\s+done|didn't|did\s+not|failed|"
+                            r"sorry|cancel)\b|\?", re.I)
+
+    def _quiet(self, result: AgentTurnResult) -> bool:
+        """The turn only did what was asked and has nothing to tell: actions that all worked, no question, no
+        information read for the user, nothing pending, no caveat in the reply. Power actions are never quiet
+        (their countdown must be heard)."""
+        task = result.task
+        if result.outcome != "action" or not result.ok or task is None or result.detail or self.pending is not None:
+            return False
+        ops = [op for op in task.operations if op.status != "invalid"]
+        if not ops or any(op.status not in {"ok", "unverified", "duplicate"} for op in ops):
+            return False
+        for op in ops:
+            tool = self.registry.get(op.tool)
+            if tool is None or self._read_only(op.tool) or tool.group in {"power", "knowledge", "memory"}:
+                return False
+        return not self._NOT_QUIET.search(result.text)
 
     def _effectful(self, name: str) -> bool:
         return not self._read_only(name) or name in OPENING_TOOLS

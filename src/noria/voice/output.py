@@ -26,6 +26,17 @@ EDGE_KEEP_LEAD_SECONDS = .02
 EDGE_KEEP_TAIL_SECONDS = .04
 
 
+def soft_tick(sample_rate: int):
+    """A quiet two-note tick (about 0.13 s) that says "done" without words. Made here, no audio file."""
+    import numpy as np
+
+    def note(hz: float, seconds: float):
+        t = np.arange(int(seconds * sample_rate)) / sample_rate
+        return np.sin(2 * np.pi * hz * t) * np.sin(np.pi * t / seconds) ** 2  # smooth start and end, no click
+    gap = np.zeros(int(.025 * sample_rate))
+    return (.12 * np.concatenate((note(660, .05), gap, note(990, .055)))).astype(np.float32)
+
+
 def trim_edges(samples, sample_rate: int):
     """Trim edge silence to a short margin; audio with nothing above the threshold is left as is."""
     import numpy as np
@@ -204,6 +215,18 @@ class SpeechOutput:
             self.player.stop()
         except Exception:
             pass
+
+    def play_tick(self) -> None:
+        """Play soft_tick() after anything already queued (a finished action that needs no words)."""
+        if not self.enabled:
+            return
+        rate = int(getattr(self.engine, "sample_rate", 24000))
+        with self._idle:
+            self._pending += 1
+        try:
+            self._audio_queue.put((self._generation, soft_tick(rate), rate, None, 0.0), timeout=1)
+        except Full:
+            self._done()
 
     def wait(self, timeout: float | None = None) -> bool:
         """Wait until all speech for this turn has played; True when idle."""

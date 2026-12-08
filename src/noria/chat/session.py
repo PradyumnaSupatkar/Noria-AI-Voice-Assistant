@@ -103,8 +103,12 @@ def _respond_agent(agent, user_text: str, *, diagnostics: bool, speaker=None, wa
     result = None
     started = perf_counter()
     try:
-        result = agent.respond(user_text, on_text=on_text, on_speech=on_speech)
+        # With a voice, an action that needs no words gets a soft tick instead of "Done." (the text still prints).
+        result = agent.respond(user_text, on_text=on_text, on_speech=on_speech,
+                               **({"quiet_actions": True} if speaker is not None else {}))
         agent.last_engine_seconds = perf_counter() - started
+        if speaker is not None and getattr(result, "quiet", False):
+            speaker.play_tick()
         if result.error and not result.text:
             on_speech("Sorry, my language model didn't answer. The screen says what to do.")
     finally:

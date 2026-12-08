@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from math import ceil, isfinite
 from pathlib import Path
+import re
 import sys
 import time
 from time import perf_counter
@@ -29,6 +30,13 @@ from noria.wake.models import WakeError
 # word. The window opens only once playback has fully finished plus a short
 # tail, counted in microphone frames so Noria never hears its own last syllable.
 FOLLOW_UP_SECONDS = 3.0
+# Conversation mode: after a command, keep listening without the wake word until the user says goodbye or is
+# quiet this long; 0 means one command per wake word.
+CONVERSATION_SECONDS = 30.0
+GOODBYE_REPLY = "Goodbye."
+# The conversation is listened to in slices of at most this much silence (re-armed until it ends), so a command
+# that starts late in a slice still fits inside the capture cap (max_utterance) instead of being cut off.
+CONVERSATION_SLICE_SECONDS = 5.0
 # A confirmation ("Delete Thesis Abstract? Yes or no.") gets longer: people think before agreeing to an action,
 # and a lost answer means asking again (live: "no answer detected" for a spoken yes).
 CONFIRM_ANSWER_SECONDS = 8.0
@@ -81,7 +89,8 @@ class HandsfreeFrontend:
     """Only acoustic wake events can arm the post-wake speech collector.
 
     The one exception is arm_follow_up(), which the session calls only after
-    Noria asked a question and its spoken reply has completely finished.
+    Noria's spoken reply has completely finished: after a question, or while a
+    conversation (commands without the wake word, until "goodbye") is open.
     """
 
     def __init__(self, detector, vad, config: UtteranceConfig, *, cooldown: float = 2.0):
@@ -215,6 +224,16 @@ class _Preload:
         return agent
 
 
+_GOODBYE = re.compile(r"^\W*(?:(?:ok(?:ay)?|alright|thanks?|thank\s+you)\W+)?(?:good\s*-?\s*bye|bye(?:[\s-]+bye)?)"
+                      r"(?:\W+(?:for\s+now|noria|then))*\W*$", re.I)
+
+
+def is_goodbye(text: str) -> bool:
+    """The whole utterance closes the conversation: "goodbye", "bye Noria", "okay bye for now". Never a request
+    that only mentions it ("say goodbye to my friend")."""
+    return bool(_GOODBYE.match(text or ""))
+
+
 def _asked_question(result, agent=None) -> bool:
     """A follow-up answer is expected only after a question or pending confirmation."""
     from noria.voice.text import is_question
@@ -239,6 +258,7 @@ def run_handsfree(
     speak: bool = False, tts_engine: str = "kokoro", voice: str | None = None,
     voice_model_dir: Path | None = None, speech_rate: float = 1.0,
     follow_up: float = FOLLOW_UP_SECONDS,
+    conversation: float = CONVERSATION_SECONDS,
     keep_alive: str = HANDSFREE_KEEP_ALIVE,
     push_to_talk: str | None = None,
     preload: bool = False,
@@ -270,6 +290,9 @@ def run_handsfree(
         if isinstance(follow_up, bool) or not isinstance(follow_up, (int, float)) or not isfinite(follow_up) \
                 or not (follow_up == 0 or .5 <= follow_up <= 10):
             raise ValueError("The follow-up window must be 0 (off) or between 0.5 and 10 seconds.")
+        if isinstance(conversation, bool) or not isinstance(conversation, (int, float)) or not isfinite(conversation) \
+                or not (conversation == 0 or 5 <= conversation <= 300):
+            raise ValueError("The conversation window must be 0 (one command per wake word) or between 5 and 300 seconds.")
         config = UtteranceConfig(
             end_silence=end_silence, initial_timeout=initial_timeout,
             max_utterance=max_utterance, pre_roll=pre_roll, speech_threshold=vad_threshold,
@@ -354,6 +377,13 @@ def run_handsfree(
         follow_up_due = False       # Noria asked a question; open the window after playback.
         tail_frames = 0             # Frames still to skip after playback before opening it.
         report_speech = False       # Print speech timings once playback ends (--diagnostics).
+        asked = False               # The window about to open answers a question (not just a conversation).
+        conversing_until = 0.0      # Conversation mode: commands need no wake word until then (0: not conversing).
+        extend_conversation = False # A command just finished: the conversation runs `conversation` s past its reply.
+
+        def end_conversation() -> None:
+            nonlocal conversing_until, extend_conversation
+            conversing_until, extend_conversation = 0.0, False
 
         def speaking() -> bool:
             return speaker is not None and speaker.is_speaking
@@ -378,6 +408,7 @@ def run_handsfree(
                             control = commands.poll()
                             if control is not None:
                                 clear_consent()
+                                end_conversation()
                                 silence("Speech stopped.")
                                 microphone.pause()
                                 frontend.reset()
@@ -437,7 +468,7 @@ def run_handsfree(
                                         speaker.feed(reminder)
                                         speaker.finish_turn()
                                     if follow_up:
-                                        follow_up_due, tail_frames = True, FOLLOW_UP_TAIL_FRAMES
+                                        follow_up_due, tail_frames, asked = True, FOLLOW_UP_TAIL_FRAMES, True
                                     continue
                             if frame is None:
                                 continue
@@ -446,12 +477,26 @@ def run_handsfree(
                                     tail_frames -= 1
                                 else:
                                     follow_up_due = False
-                                    window = _answer_window(agent, follow_up)
-                                    frontend.arm_follow_up(window)
-                                    wake_started, vad_started = perf_counter(), False
-                                    print("Listening for your answer...", flush=True)
-                                    if diagnostics:
-                                        print(f"Answer window: {window:g}s", flush=True)
+                                    now = perf_counter()
+                                    question = asked
+                                    if extend_conversation:
+                                        if not conversing_until:
+                                            print('Still listening; say "goodbye" to go back to the wake word.', flush=True)
+                                        conversing_until, extend_conversation = now + conversation, False
+                                    window = _answer_window(agent, follow_up) if question else 0.0
+                                    if conversing_until - now >= .5:
+                                        slice_ = min(conversing_until - now, CONVERSATION_SLICE_SECONDS, max_utterance / 3)
+                                        window = max(window, slice_, .5)
+                                    if window < .5:
+                                        end_conversation()
+                                        print(listening, flush=True)
+                                    else:
+                                        frontend.arm_follow_up(window)
+                                        wake_started, vad_started = now, False
+                                        if question:
+                                            print("Listening for your answer...", flush=True)
+                                        if diagnostics:
+                                            print(f"Answer window: {window:g}s", flush=True)
                             event = frontend.feed(frame, now=perf_counter(), keep_context=not playing)
                         except KeyboardInterrupt:
                             if speaking() and not frontend.active:
@@ -460,6 +505,7 @@ def run_handsfree(
                                 print(listening, flush=True)
                                 continue
                             clear_consent()
+                            end_conversation()
                             follow_up_due = False
                             if not frontend.active:
                                 print("\nHands-free chat ended.")
@@ -495,8 +541,14 @@ def run_handsfree(
                                     speaker.finish_turn()
                                 print(listening, flush=True)
                                 continue
+                            if perf_counter() < conversing_until - .5:
+                                # Still inside the conversation: keep listening without the wake word.
+                                follow_up_due, tail_frames, asked = True, 0, False
+                                continue
                             # Silence after a question is not a cancelled turn; consent stays as it was.
-                            print("No answer heard. " + listening, flush=True)
+                            heard = "No command heard; back to the wake word. " if conversing_until else "No answer heard. "
+                            end_conversation()
+                            print(heard + listening, flush=True)
                             continue
                         capture_seconds = perf_counter() - wake_started
                         microphone.pause()  # Never queue speech or detect wakes during processing.
@@ -522,6 +574,15 @@ def run_handsfree(
                                 clear_consent()
                                 print(f"Skipped: {reason}.")
                                 continue
+                            if is_goodbye(transcript.text):
+                                # Closes the conversation: nothing goes to the engine, and anything awaiting a yes
+                                # is dropped. Back to the wake word.
+                                clear_consent()
+                                end_conversation()
+                                follow_up_due = False
+                                print(f"Noria: {GOODBYE_REPLY}", flush=True)
+                                _say(speaker, GOODBYE_REPLY)
+                                continue
                             if agent is None and warmup is not None:
                                 agent, warmup = warmup.take(), None  # Ready in the background since startup.
                             if agent is None:
@@ -546,10 +607,15 @@ def run_handsfree(
                                       f"engine {turn['engine']:.3f}s = {to_action:.2f}s from end of speech to action")
                             # Playback may continue; the loop resumes wake-only listening meanwhile.
                             report_speech = diagnostics and speaker is not None
-                            if follow_up and _asked_question(result, agent):
+                            asked = bool(follow_up) and _asked_question(result, agent)
+                            if conversation:
+                                extend_conversation = True
+                            if asked or conversation:
                                 follow_up_due, tail_frames = True, FOLLOW_UP_TAIL_FRAMES
                         except (SpeechError, KeyboardInterrupt) as exc:
                             clear_consent()
+                            end_conversation()
+                            follow_up_due = False
                             silence("Speech stopped.")
                             message = "Voice turn cancelled" if isinstance(exc, KeyboardInterrupt) else f"Voice turn error: {exc}"
                             print(f"\n{message}; no new action was authorized.", file=sys.stderr)
@@ -558,7 +624,11 @@ def run_handsfree(
                                 print(f"Total interaction since wake detection: {perf_counter() - wake_started:.3f}s")
                             frontend.reset()
                             microphone.resume()
-                            print(listening, flush=True)
+                            if conversing_until and not follow_up_due:
+                                # A skipped or failed capture inside a conversation: keep listening without the wake word.
+                                follow_up_due, tail_frames, asked = True, FOLLOW_UP_TAIL_FRAMES, False
+                            if not follow_up_due:
+                                print(listening, flush=True)
             except MicrophoneFailure as exc:
                 # The input stream failed (no audio for 2 s, device stopped, bad blocks). Discard
                 # whatever was being captured, reopen the input and keep listening.
@@ -568,6 +638,8 @@ def run_handsfree(
                 while failures and now - failures[0] > REOPEN_WINDOW_SECONDS:
                     failures.popleft()
                 frontend.reset()
+                end_conversation()
+                follow_up_due = False
                 print(f"Microphone problem ({exc.kind}) {where}: {exc}", file=sys.stderr, flush=True)
                 if len(failures) >= REOPEN_LIMIT:
                     clear_consent()

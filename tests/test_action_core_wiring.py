@@ -142,7 +142,8 @@ class HandsfreeFollowUpTests(Offline):
         with patch("noria.handsfree.MicrophoneStream", return_value=Microphone(items)), \
                 patch("noria.chat._open_speaker", return_value=None), redirect_stdout(output), redirect_stderr(errors):
             status = handsfree.run_handsfree(end_silence=.128, initial_timeout=.512, max_utterance=1.024,
-                                             pre_roll=.064, wake_cooldown=0, speak=False, engine="new")
+                                             pre_roll=.064, wake_cooldown=0, speak=False, engine="new",
+                                             conversation=0)
         return status, output.getvalue(), errors.getvalue()
 
     def test_yes_without_the_wake_word_confirms_the_pending_action(self):

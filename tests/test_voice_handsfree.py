@@ -142,7 +142,7 @@ class HandsfreeVoiceTests(unittest.TestCase):
         texts = iter(texts)
         self.recognizer.transcribe.side_effect = lambda *_a, **_k: Transcript(next(texts), "en", .99, .32, -10, -20, 0, -.1, .01, 1)
         defaults = dict(end_silence=.128, initial_timeout=.512, max_utterance=1.024, pre_roll=.064,
-                        wake_cooldown=0, speak=speaker is not None)
+                        wake_cooldown=0, speak=speaker is not None, conversation=0)
         defaults.update(options)
         output, errors = StringIO(), StringIO()
         with patch("noria.handsfree.MicrophoneStream", return_value=self.microphone), \
@@ -271,6 +271,51 @@ class HandsfreeVoiceTests(unittest.TestCase):
         self.assertNotIn("Listening for your answer", output)
         self.recognizer.transcribe.assert_called_once()
 
+    # ---- conversation mode ----------------------------------------------
+    def test_conversation_takes_the_next_command_without_the_wake_word(self):
+        self.replies.extend(["Sure.", "Okay."])
+        items = [*wake_turn(), *[frame() for _ in range(handsfree.FOLLOW_UP_TAIL_FRAMES)], *utterance()]
+        status, output, _errors = self.invoke(items, ["Hey Noria, tell me a fact.", "Pause."], conversation=30)
+        self.assertEqual(status, 0)
+        self.assertIn('Still listening; say "goodbye" to go back to the wake word.', output)
+        self.assertEqual(self.recognizer.transcribe.call_count, 2)
+        self.assertIn("Recognized text: Pause.", output)
+        self.assertNotIn("Skipped:", output)
+
+    def test_quiet_frames_inside_the_conversation_keep_it_open(self):
+        self.replies.extend(["Sure.", "Okay."])
+        # Longer than one capture window (max_utterance 1.024 s): the window is re-armed, not closed.
+        items = [*wake_turn(), *[frame() for _ in range(handsfree.FOLLOW_UP_TAIL_FRAMES + 50)], *utterance()]
+        status, output, _errors = self.invoke(items, ["Hey Noria, tell me a fact.", "Pause."], conversation=30)
+        self.assertEqual(status, 0)
+        self.assertNotIn("No command heard", output)
+        self.assertIn("Recognized text: Pause.", output)
+        self.assertNotIn("Skipped:", output)
+        self.assertEqual(self.recognizer.transcribe.call_count, 2)
+
+    def test_goodbye_ends_the_conversation_without_the_engine(self):
+        self.replies.extend(["Sure."])
+        items = [*wake_turn(), *[frame() for _ in range(handsfree.FOLLOW_UP_TAIL_FRAMES)], *utterance(),
+                 *[frame() for _ in range(handsfree.FOLLOW_UP_TAIL_FRAMES + 10)], *utterance()]
+        status, output, _errors = self.invoke(items, ["Hey Noria, tell me a fact.", "Bye Noria."], conversation=30)
+        self.assertEqual(status, 0)
+        self.assertIn("Noria: Goodbye.", output)
+        self.assertEqual(self.client.stream_chat.call_count, 1)  # "Bye Noria" never reached the model.
+        self.assertEqual(self.recognizer.transcribe.call_count, 2)  # The last utterance had no wake word.
+
+    def test_goodbye_phrases(self):
+        for text in ("Goodbye.", "bye Noria", "Good bye", "okay, bye for now", "Thank you, goodbye!", "Bye-bye."):
+            with self.subTest(text=text):
+                self.assertTrue(handsfree.is_goodbye(text))
+        for text in ("say goodbye to my friend", "open goodbye.txt", "goodbye world song", "", "by now"):
+            with self.subTest(text=text):
+                self.assertFalse(handsfree.is_goodbye(text))
+
+    def test_invalid_conversation_is_a_setup_error(self):
+        status, _output, errors = self.invoke([], [], conversation=2)
+        self.assertEqual(status, 1)
+        self.assertIn("conversation", errors)
+
     def test_invalid_follow_up_is_a_setup_error(self):
         status, _output, errors = self.invoke([], [], follow_up=.2)
         self.assertEqual(status, 1)
@@ -288,6 +333,14 @@ class FollowUpCliTests(unittest.TestCase):
         self.assertEqual(self.options([])["follow_up"], handsfree.FOLLOW_UP_SECONDS)
         self.assertEqual(self.options(["--follow-up", "0"])["follow_up"], 0)
         self.assertEqual(self.options(["--follow-up", "4.5"])["follow_up"], 4.5)
+
+    def test_conversation_default_matches_constant_and_value_forwards(self):
+        self.assertEqual(self.options([])["conversation"], handsfree.CONVERSATION_SECONDS)
+        self.assertEqual(self.options(["--conversation", "0"])["conversation"], 0)
+        self.assertEqual(self.options(["--conversation", "60"])["conversation"], 60)
+        for value in ("2", "301", "nan"):
+            with self.subTest(value=value), redirect_stdout(StringIO()), redirect_stderr(StringIO()),                     self.assertRaises(SystemExit):
+                cli.main(["handsfree", "--conversation", value])
 
     def test_invalid_values_rejected(self):
         for value in (".2", "11", "nan", "-1"):
