@@ -205,6 +205,19 @@ class LookUpToolTests(unittest.TestCase):
         self.assertTrue(beyond_model_memory("who won the 2025 race", "", NOW))
         self.assertTrue(beyond_model_memory("who won the race", "It has not happened yet.", NOW))
         self.assertFalse(beyond_model_memory("capital of Australia", "Canberra.", NOW))
+        # A reply dated after the model's training data was answered from stale memory.
+        self.assertTrue(beyond_model_memory("how many titles has he won", "He has won 2 as of 2026.", NOW))
+        self.assertFalse(beyond_model_memory("when was the iPhone released", "In 2007.", NOW))
+        self.assertFalse(beyond_model_memory("x", "As of 2026.", NOW, knowledge_cutoff=False))
+        # Running totals about a named subject change over time; generic and personal ones do not need Wikipedia.
+        for question in ("how many championships does max verstappen have?", "How many goals has Messi scored?",
+                         "How many moons does Jupiter have?"):
+            with self.subTest(question=question):
+                self.assertTrue(beyond_model_memory(question, "", NOW))
+        for question in ("how many legs does a spider have", "how many tabs do I have open",
+                         "how many days are in a leap year", "how many files does my Downloads folder have"):
+            with self.subTest(question=question):
+                self.assertFalse(beyond_model_memory(question, "", NOW))
         self.assertTrue(may_be_out_of_date("Lewis Hamilton", UPCOMING, NOW))
 
 
@@ -236,6 +249,17 @@ class LookUpEngineTests(unittest.TestCase):
         self.assertTrue(fetch.calls)
         self.assertEqual(result.text, "According to Wikipedia, the 2026 Las Vegas Grand Prix has no result yet; "
                                       "the article may be out of date, so I don't want to guess.")
+
+    def test_running_total_answered_from_memory_is_retried_with_only_look_up(self):
+        engine, model, fetch = self.engine(
+            "Lewis Hamilton has won 6 World Championships as of 2026.",
+            [call("look_up", query="Lewis Hamilton")],
+            "According to Wikipedia, Lewis Hamilton has seven titles.",
+            pages={"Lewis Hamilton": HAMILTON})
+        result = engine.respond("how many championships does lewis hamilton have?")
+        self.assertEqual(model.requests[1]["tools"], ["look_up"])
+        self.assertTrue(fetch.calls)
+        self.assertIn("seven titles", result.text)
 
     def test_refusing_to_look_up_a_recent_event_gives_an_honest_reply(self):
         engine, _, _ = self.engine("It has not happened yet.", "It is in the future.")
