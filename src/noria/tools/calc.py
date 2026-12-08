@@ -207,7 +207,7 @@ _DAYS_UNTIL = re.compile(r"^\W*(?:(?:hey\s+)?noria\W+)?(?:how\s+many\s+(?P<unit>
 _WEEKDAY = re.compile(r"^\W*(?:(?:hey\s+)?noria\W+)?what\s+day\s+(?:of\s+the\s+week\s+)?(?:is|was|will\s+be|falls\s+on)\s+"
                       + _DATE + r"(?:\s+(?:on|fall\s+on|be))?" + _END, re.I)
 _IN_DAYS = re.compile(r"^\W*(?:(?:hey\s+)?noria\W+)?what(?:'s|\s+is|\s+will\s+be)?\s+(?:the\s+)?(?:date|day)\s+"
-                      r"(?:will\s+it\s+be\s+)?(?:in\s+(?P<n>\d+)\s+(?P<u>days?|weeks?)|(?P<n2>\d+)\s+(?P<u2>days?|weeks?)\s+"
+                      r"(?:(?:will\s+it\s+be|is\s+it|will\s+it\s+be\s+on|it\s+will\s+be)\s+)?(?:in\s+(?P<n>\d+)\s+(?P<u>days?|weeks?)|(?P<n2>\d+)\s+(?P<u2>days?|weeks?)\s+"
                       r"from\s+(?:now|today))" + _END, re.I)
 
 

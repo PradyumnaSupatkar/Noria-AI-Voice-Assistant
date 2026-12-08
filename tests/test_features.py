@@ -52,6 +52,10 @@ class MathTests(unittest.TestCase):
         self.assertIn("8.0467 kilometers", calc_answer("convert 5 miles to km", NOW))
         self.assertIn("25 December 2026", calc_answer("how many days until christmas", NOW))
         self.assertIsNone(calc_answer("what is the capital of France", NOW))
+        # Live: "what day is it in 10 days" went to the model, which got the date wrong.
+        for text in ("what day is it in 10 days", "what date is it in 10 days", "what day will it be in 10 days"):
+            with self.subTest(text=text):
+                self.assertEqual(calc_answer(text, NOW), "In 10 days, it will be Wednesday 2 December 2026.")
 
     def test_the_model_is_not_asked(self):
         engine, _, model = make_engine()
@@ -108,6 +112,27 @@ class TextTests(unittest.TestCase):
     def test_words(self):
         self.assertEqual(text_route("read my clipboard")["source"], "clipboard")
         self.assertIsNone(text_route("summarize this web page"))
+        # Live misses: a typo, the app named at the end, and "the text on my screen".
+        self.assertEqual(text_route("fix the grammer of the selected text in notepad"),
+                         {"task": "fix", "source": "selection", "paste": False, "window": "notepad"})
+        self.assertEqual(text_route("fix the grammar in notepad")["window"], "notepad")
+        self.assertEqual(text_route("correct the spelling of the selected text")["task"], "fix")
+        self.assertEqual(text_route("read the text on my screen"), {"task": "read", "source": "screen", "paste": False})
+        self.assertEqual(text_route("summarize the text in this window")["source"], "screen")
+        self.assertEqual(text_route("translate this to hindi in notepad")["language"], "Hindi")
+
+    def test_an_app_named_at_the_end_is_read_from_even_when_behind(self):
+        engine, desktop, model, handle = notepad()
+        desktop.selections[handle] = "teh fox"
+        desktop.add_window("Visual Studio Code", "code.exe")  # In front, like the terminal Noria runs in.
+        model.rounds.append("The fox.")
+        engine.respond("fix the grammer of the selected text in notepad")
+        self.assertIn("teh fox", model.requests[-1]["messages"][-1]["content"])
+
+    def test_words_that_are_not_an_app_are_ignored(self):
+        engine, desktop, model, handle = notepad()
+        desktop.selections[handle] = "hello"
+        self.assertEqual(engine.respond("read it in a british accent").text, "hello")
 
     def test_read_the_clipboard_without_the_model(self):
         engine, desktop, model, _ = notepad()

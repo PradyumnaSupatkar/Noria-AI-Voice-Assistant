@@ -160,12 +160,15 @@ def instruction(task: str, *, language: str = "", question: str = "") -> str:
 
 _LEAD = r"^\W*(?:(?:hey\s+)?noria\W+)?(?:please\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?"
 _CLIPBOARD = r"(?:what\s+i(?:'ve|\s+have)?\s+copied|my\s+clipboard|the\s+clipboard|clipboard|the\s+copied\s+text)"
-_SCREEN = r"(?:(?:what(?:'s|\s+is)\s+)?on\s+(?:my|the)\s+screen|my\s+screen|the\s+screen|this\s+screen|this\s+window|the\s+window)"
+_SCREEN = (r"(?:(?:(?:all\s+)?(?:the\s+)?(?:text|words|writing)|everything)\s+(?:on|in)\s+(?:my|the|this)\s+(?:screen|window)|"
+           r"(?:what(?:'s|\s+is)\s+)?on\s+(?:my|the)\s+screen|my\s+screen|the\s+screen|this\s+screen|this\s+window|the\s+window)")
 _THIS = (r"(?:this|that|it|the\s+selected\s+text|the\s+selection|what\s+i(?:'ve|\s+have)?\s+selected|the\s+highlighted\s+text|"
          r"the\s+text|this\s+text|this\s+message|this\s+email|this\s+paragraph|this\s+error|the\s+error|that\s+error)")
 _SOURCE = "(?P<src>" + _CLIPBOARD + "|" + _SCREEN + "|" + _THIS + ")"
 _PASTE = r"(?P<paste>\s+(?:and\s+)?(?:replace\s+(?:it|the\s+text|the\s+original)|paste\s+it(?:\s+(?:back|in))?|put\s+it\s+back|in\s+place))?"
-_END = r"(?:\s+(?:please|for\s+me))?\W*$"
+# "... in notepad": the app the text is in (read from that window, and pasted back there).
+_APP = r"(?:\s+(?:in|on|from)\s+(?:the\s+|my\s+)?(?P<app>[\w.+&'-]+(?:\s+[\w.+&'-]+){0,2}?)(?:\s+(?:window|app))?)?"
+_END = _APP + r"(?:\s+(?:please|for\s+me))?\W*$"
 _STYLES = {"formal": "formal", "more formal": "formal", "professional": "formal", "more professional": "formal",
            "casual": "casual", "more casual": "casual", "friendly": "casual", "friendlier": "casual",
            "polite": "polite", "more polite": "polite", "politer": "polite", "shorter": "shorter",
@@ -184,8 +187,11 @@ _ROUTES = (
                          + _STYLE + _PASTE + _END, re.I)),
     ("style", re.compile(_LEAD + r"(?:rewrite|reword|rephrase)\s+" + _SOURCE + r"\s+(?:in\s+a\s+|to\s+sound\s+)?" + _STYLE +
                          r"(?:\s+(?:way|tone))?" + _PASTE + _END, re.I)),
-    ("fix", re.compile(_LEAD + r"(?:fix\s+(?:the\s+)?(?:grammar|spelling|typos|mistakes)\s+(?:in|of)\s+|proofread\s+|"
-                       r"correct\s+(?:the\s+)?(?:grammar|spelling)?\s*(?:in\s+)?)" + _SOURCE + _PASTE + _END, re.I)),
+    # "fix the grammar of the selected text", "fix the grammer in notepad" (typo and no source: the selection).
+    ("fix", re.compile(_LEAD + r"(?:fix|check|correct)\s+(?:the\s+|my\s+)?(?:gramm?[ae]r|spelling|typos|mistakes|errors)"
+                       r"(?:\s+(?:in|of|on)\s+" + _SOURCE + r")?" + _PASTE + _END, re.I)),
+    ("fix", re.compile(_LEAD + r"(?:proofread|spell\s*check|fix\s+up|(?:fix|correct)\s+(?:the\s+)?(?:gramm?[ae]r|spelling)?\s*"
+                       r"(?:in\s+)?)\s*" + _SOURCE + _PASTE + _END, re.I)),
     ("translate", re.compile(_LEAD + r"translate\s+" + _SOURCE + r"\s+(?:to|into)\s+(?P<lang>[a-z][a-z \-]{1,30}?)"
                              + _PASTE + _END, re.I)),
     ("bullets", re.compile(_LEAD + r"(?:turn|make|convert)\s+" + _SOURCE + r"\s+into\s+(?:a\s+)?(?:bullet\s+points|"
@@ -222,6 +228,9 @@ def text_route(text: str) -> dict | None:
         if task == "style":
             task = _STYLES[groups["style"].casefold()]
         language = (groups.get("lang") or "").strip().title()
+        app = (groups.get("app") or "").strip()
+        if re.fullmatch(r"(?:it|this|that|there|here|place|screen|clipboard|window|english|\d+\s+\w+)", app, re.I):
+            app = ""
         return {"task": task, "source": source, "paste": bool(groups.get("paste")),
-                **({"language": language} if language else {})}
+                **({"language": language} if language else {}), **({"window": app} if app else {})}
     return None

@@ -1931,6 +1931,11 @@ class AgentEngine:
         args = {"source": "selection" if source == "screen_or_selection" else source, "request": "asked"}
         if source == "screen_or_selection":
             args["fallback"] = "screen"
+        if task.get("window") and source != "clipboard":
+            from noria.tools.ui import window_named_in
+            named = window_named_in(text, self.context)  # Only an app that is open ("in a british accent" is not).
+            if named is not None:
+                args["window"] = named
         turn = _Turn(text, ("read_text",), [], groups=("text",))
         self._last_groups = ("text",)
         turn.messages.append({"role": "assistant", "content": "", "tool_calls": [
