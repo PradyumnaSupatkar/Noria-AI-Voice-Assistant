@@ -25,14 +25,18 @@ _ABBREVIATIONS = frozenset({
 _DOTTED = re.compile(r"(?:[A-Za-z]\.){2,}")          # e.g. i.e. U.S.
 _LIST_NUMBER = re.compile(r"\d{1,3}\.")              # "1." at a sentence start
 
-# Chunking inside long sentences. A chunk ends at a natural break (a word
-# ending in , ; : or a dash) once it has CHUNK_MIN_WORDS, or at a space at the
-# hard cap. The first chunks of a reply are kept smaller so speech starts and
-# keeps flowing while the model is still generating: CHUNK_EARLY_MAX_WORDS
-# holds the caps of the first, second, ... chunks, then CHUNK_MAX_WORDS.
+# Chunking inside long sentences. Every chunk is spoken as its own utterance
+# (its own intonation), so cuts are kept few. A chunk ends at a natural break
+# (a word ending in , ; : or a dash) once it has CHUNK_MIN_WORDS, or at the
+# hard cap, where the last natural break is preferred to a cut mid-phrase.
+# The first chunks of a reply are smaller so speech starts while the model is
+# still generating: CHUNK_EARLY_MAX_WORDS holds the caps of the first, second,
+# ... chunks, then CHUNK_MAX_WORDS. Synthesis runs about 2.5x faster than
+# playback, so each chunk may be about twice the size of the one before.
 CHUNK_MIN_WORDS = 6
-CHUNK_EARLY_MAX_WORDS = (6, 8)
-CHUNK_MAX_WORDS = 16
+CHUNK_LATE_MIN_WORDS = 10
+CHUNK_EARLY_MAX_WORDS = (6, 12)
+CHUNK_MAX_WORDS = 24
 FRAGMENT_MIN_WORDS = 3
 _DASHES = frozenset({"-", "--", "\u2013", "\u2014"})
 _COMPLETE_WORD = re.compile(r"\S+(?=\s)")
@@ -137,14 +141,22 @@ class SentenceSplitter:
         """Index of the word to cut after, or None. ``total`` (complete
         sentences only) forbids leaving fewer than FRAGMENT_MIN_WORDS behind."""
         cap = self._word_cap()
+        early = self._chunks < len(CHUNK_EARLY_MAX_WORDS)
+        minimum = CHUNK_MIN_WORDS if early else CHUNK_LATE_MIN_WORDS
+        last_break = None
         for index, match in enumerate(words):
             count = index + 1
             if count > cap or (total is not None and total - count < FRAGMENT_MIN_WORDS):
                 return None
             word = match.group()
-            if count >= CHUNK_MIN_WORDS and _is_break(word) and not _is_hey(word):
-                return index
+            if _is_break(word) and not _is_hey(word):
+                if count >= minimum:
+                    return index
+                if count >= FRAGMENT_MIN_WORDS:
+                    last_break = index
             if count == cap:
+                if not early and last_break is not None:
+                    return last_break
                 if not _is_hey(word):
                     return index
                 return index - 1 if count - 1 >= FRAGMENT_MIN_WORDS else None

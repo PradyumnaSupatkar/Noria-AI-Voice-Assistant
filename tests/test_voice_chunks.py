@@ -6,7 +6,7 @@ from noria.voice.engines import FakeEngine
 from noria.voice.output import SpeechOutput
 from noria.voice.player import FakePlayer
 from noria.voice.text import (
-    CHUNK_EARLY_MAX_WORDS, CHUNK_MAX_WORDS, REST_NOTICE, SentenceSplitter, SpokenBudget,
+    CHUNK_EARLY_MAX_WORDS, CHUNK_MAX_WORDS, FRAGMENT_MIN_WORDS, REST_NOTICE, SentenceSplitter, SpokenBudget,
 )
 
 
@@ -31,10 +31,12 @@ class ChunkingTests(unittest.TestCase):
     def test_long_sentence_is_cut_with_small_early_chunks_and_no_text_lost(self):
         out = chunks(LONG)
         self.assertEqual(" ".join(c.text for c in out), LONG)
-        self.assertEqual([c.sentence_end for c in out], [True, False, False, False, True, True])
+        self.assertEqual([c.sentence_end for c in out], [True, False, False, True, True])
         for chunk, cap in zip(out, CHUNK_EARLY_MAX_WORDS):
             self.assertLessEqual(words(chunk), cap)
-        self.assertLessEqual(max(words(c) for c in out), CHUNK_MAX_WORDS)
+        # A sentence may run up to FRAGMENT_MIN_WORDS - 1 past the cap rather than leave a tiny tail.
+        self.assertLessEqual(max(words(c) for c in out), CHUNK_MAX_WORDS + FRAGMENT_MIN_WORDS - 1)
+        self.assertTrue(all(c.text.endswith((",", ".", "!", "?")) for c in out))  # no mid-phrase cuts
 
     def test_streamed_chunks_match_whole_text_for_any_boundary(self):
         expected = chunks(LONG)
@@ -42,11 +44,11 @@ class ChunkingTests(unittest.TestCase):
             with self.subTest(size=size):
                 self.assertEqual(chunks(LONG, size=size), expected)
 
-    def test_early_caps_are_6_then_8_then_16_words(self):
-        self.assertEqual(CHUNK_EARLY_MAX_WORDS, (6, 8))
-        self.assertEqual(CHUNK_MAX_WORDS, 16)
-        text = " ".join(f"w{i}" for i in range(1, 41)) + "."
-        self.assertEqual([words(c) for c in chunks(text)], [6, 8, 16, 10])
+    def test_early_caps_are_6_then_12_then_24_words(self):
+        self.assertEqual(CHUNK_EARLY_MAX_WORDS, (6, 12))
+        self.assertEqual(CHUNK_MAX_WORDS, 24)
+        text = " ".join(f"w{i}" for i in range(1, 51)) + "."
+        self.assertEqual([words(c) for c in chunks(text)], [6, 12, 24, 8])
         for size in (1, 4, 7):
             with self.subTest(size=size):
                 self.assertEqual(chunks(text, size=size), chunks(text))
@@ -68,10 +70,16 @@ class ChunkingTests(unittest.TestCase):
         self.assertEqual([c.text for c in out[:3]], [
             "Okay.",
             "Python is popular for data work and scripting,",
-            "it has a huge library ecosystem;",
+            "it has a huge library ecosystem; beginners find it readable:",  # later chunks need 10 words
         ])
         self.assertTrue(all(c.text.endswith((",", ";", ":", "\u2014", ".")) for c in out))
         self.assertEqual(" ".join(c.text for c in out), text)
+
+    def test_late_cap_prefers_the_last_natural_break(self):
+        text = ("Okay. Sure. " + " ".join(f"a{i}" for i in range(1, 5)) + ", "
+                + " ".join(f"b{i}" for i in range(1, 31)) + ".")
+        out = chunks(text)
+        self.assertEqual(out[2].text, "a1 a2 a3 a4,")  # not a cut mid-phrase at the 24-word cap
 
     def test_breaks_before_six_words_are_not_used(self):
         out = chunks("Yes, okay, sure, that works for me today.")
@@ -160,7 +168,7 @@ class PipelineChunkTests(unittest.TestCase):
         speaker.finish_turn()
         self.assertTrue(speaker.wait(5))
         self.assertEqual(engine.texts[0], "Sure!")
-        self.assertEqual(engine.texts[1], "Formula One is the highest class of international")
+        self.assertEqual(engine.texts[1], "Formula One is the highest class of international open-wheel single-seater racing,")
         self.assertIn("Second.", engine.texts)
         self.assertNotIn("Third.", engine.texts)  # Sure!, the long sentence, Second. = 3 sentences
         self.assertEqual(engine.texts[-1], REST_NOTICE)
