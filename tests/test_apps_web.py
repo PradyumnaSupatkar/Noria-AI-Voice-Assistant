@@ -215,6 +215,21 @@ class WebTests(unittest.TestCase):
         self.assertTrue(named_by_user("45", "open leetcode and open question 45"))
         self.assertFalse(named_by_user("Delete account", "read this page"))
 
+    def test_the_browser_the_user_names_is_used(self):
+        engine, desktop, _model = make_engine([call("navigate", site="leetcode")], "Opened it.")
+        bridge = FakeBrowserBridge(browsers=("brave", "chrome"))
+        engine.context.browser = bridge
+        engine.respond("open leetcode in chrome")
+        self.assertEqual(bridge.effects, ["web:chrome:navigate=https://leetcode.com/"])
+        # Named but not connected to the extension: that browser opens it, not the connected one.
+        engine, desktop, _model = make_engine([call("navigate", site="leetcode")], "Opened it.")
+        bridge = FakeBrowserBridge(browsers=("brave",))
+        engine.context.browser = bridge
+        result = engine.respond("open leetcode in chrome")
+        self.assertEqual(bridge.effects, [])
+        self.assertEqual(desktop.opened_urls[-1:], ["https://leetcode.com/"])
+        self.assertIn("chrome", result.text.casefold())
+
     def test_not_connected_navigation_opens_the_browser(self):
         engine, desktop, _model = make_engine([call("navigate", url="https://example.com")], "Opened it.")
         engine.respond("navigate this page to example.com")

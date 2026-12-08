@@ -59,13 +59,13 @@ def _prefer(context: ToolContext) -> str | None:
     return None
 
 
-def _call(context: ToolContext, action: str, args: dict) -> dict:
+def _call(context: ToolContext, action: str, args: dict, *, prefer: str | None = None) -> dict:
     from noria.browser.bridge import BridgeError, BridgeOutdated, BridgeUnavailable
     bridge = _bridge(context)
     if bridge is None:
         return {"error": "not_connected"}
     try:
-        return bridge.web(action, args, prefer=_prefer(context))
+        return bridge.web(action, args, prefer=prefer or _prefer(context))
     except BridgeUnavailable:
         return {"error": "not_connected"}
     except BridgeOutdated as exc:
@@ -366,16 +366,29 @@ def _navigate_check(args: dict, context: ToolContext):
     return _check_browser({}, context)
 
 
+def _bridge_name(name: str | None) -> str | None:
+    """The bridge's name for a browser the user chose ("Google Chrome" -> "chrome"), or None for any other."""
+    words = (name or "").casefold()
+    return "chrome" if "chrome" in words else "brave" if "brave" in words else None
+
+
 def _navigate(args: dict, context: ToolContext) -> ToolOutcome:
     url = _target_url(args)
-    if _bridge(context) is None:
+    from .web import browser_choice
+    chosen = browser_choice({}, context, urlsplit(url).hostname)
+    bridge = _bridge(context)
+    # A browser the user named (or chose in memory or settings) wins over the one the extension happens to be in.
+    elsewhere = bool(chosen) and (_bridge_name(chosen) is None or _bridge_name(chosen) not in bridge.connected)         if bridge is not None else False
+    if bridge is None or elsewhere:
         from .web import _open_in
         where, _note = _open_in(url, {}, context)
         if where is None:
             return ToolOutcome("failed", "The browser could not be opened.")
-        return ToolOutcome("ok", f"Opened {_host(url)} in {where}. The Noria extension isn't connected, so I can't read "
-                           "or use the page; 'noria setup-browser' sets it up.", done=f"opened {_host(url)}")
-    result = _call(context, "navigate", {"url": url})
+        why = ("the Noria extension isn't connected there" if bridge is not None else
+               "the Noria extension isn't connected; 'noria setup-browser' sets it up")
+        return ToolOutcome("ok", f"Opened {_host(url)} in {where}. I can't read or use the page: {why}.",
+                           done=f"opened {_host(url)}" + (f" in {where}" if where != "the browser" else ""))
+    result = _call(context, "navigate", {"url": url}, prefer=_bridge_name(chosen))
     if result.get("error"):
         return ToolOutcome("failed", _ERRORS.get(result["error"], "The page did not open."))
     title = _clean(result.get("title"))

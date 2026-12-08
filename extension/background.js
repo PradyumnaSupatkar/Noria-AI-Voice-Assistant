@@ -124,6 +124,17 @@ function searchUrl(query, byDate) {
     (byDate ? "&sp=CAI%253D" : "");
 }
 
+// Bring the tab's window to the front (restored if minimised), so the user sees what Noria opened or played.
+async function showTab(tabId) {
+  try {
+    const tab = await chrome.tabs.update(tabId, {active: true});
+    const win = await chrome.windows.get(tab.windowId);
+    await chrome.windows.update(tab.windowId, win.state === "minimized" ? {state: "normal", focused: true} : {focused: true});
+  } catch (error) {
+    log("could not show the window:", String(error && error.message || error));
+  }
+}
+
 function waitForLoad(tabId, timeout) {
   return new Promise((resolve) => {
     const finish = () => { chrome.tabs.onUpdated.removeListener(listener); clearTimeout(timer); resolve(); };
@@ -169,6 +180,7 @@ async function playLatest(best, query) {
   if (!dated.length) return {error: pool.length ? "no_age" : "no_result", count: pool.length};
   const newest = dated.reduce((a, b) => (b.seconds < a.seconds ? b : a));
   await chrome.tabs.update(tab.id, {url: "https://www.youtube.com/watch?v=" + newest.id});
+  await showTab(tab.id);
   return {done: "play_latest", query: String(query).slice(0, 300), title: newest.title, channel: newest.channel,
           age: newest.age, age_seconds: newest.seconds, source};
 }
@@ -210,8 +222,8 @@ async function youtube(action, args) {
   if (action === "play_latest") return playLatest(best, args.query || "");
   if (action === "search") {
     const url = searchUrl(args.query || "");
-    if (best) await chrome.tabs.update(best.tab.id, {url, active: true});
-    else await chrome.tabs.create({url});
+    const tab = best ? await chrome.tabs.update(best.tab.id, {url, active: true}) : await chrome.tabs.create({url});
+    await showTab(tab.id);
     return {done: "search", query: String(args.query || "").slice(0, 300)};
   }
   if (!best) return {error: "no_tab"};
@@ -219,6 +231,7 @@ async function youtube(action, args) {
     target: {tabId: best.tab.id}, world: "MAIN", func: pageCommand, args: [action, args],
   });
   const result = injection ? injection.result : null;
+  if (action === "play_result" && result && !result.error) await showTab(best.tab.id);  // A video the user asked for.
   if (result && result.fullscreen === "window") {
     // The page may not enter fullscreen without a click; fill the screen with the window instead.
     await chrome.windows.update(best.tab.windowId, {state: "fullscreen"});
@@ -245,6 +258,7 @@ async function web(action, args) {
     if (tab && !/^(chrome|brave|edge|about|devtools):/i.test(tab.url || "") ) await chrome.tabs.update(tab.id, {url});
     else tab = await chrome.tabs.create({url, active: true});
     await waitForLoad(tab.id);
+    await showTab(tab.id);
     const now = await chrome.tabs.get(tab.id);
     return {done: "navigate", url: String(now.url || url).slice(0, 500), title: String(now.title || "").slice(0, MAX_TEXT)};
   }
