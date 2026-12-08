@@ -1,4 +1,12 @@
-# Third-party licenses for the v0.9 source preview
+# Third-party licenses for the Windows engine
+
+## Current distribution
+
+The Windows engine source tree and its Python source and wheel distributions carry two LGPL 2.1-or-later FFmpeg DLLs, the matching FFmpeg source and build recipe, and the CC0 wake acknowledgement sound. The source bundle is `src/noria/audio/native/ffmpeg-corresponding-source.zip` and stays beside the DLLs in the installed Python package. See [FFmpeg notices](licenses/FFmpeg-NOTICE.md), [replacement instructions](licenses/FFmpeg-REPLACING-LIBRARIES.md) and [chime attribution](licenses/Wake-Chime-CC0.md). The engine includes the [Silero](licenses/Silero-VAD-MIT.txt) and [Faster-Whisper](licenses/Faster-Whisper-MIT.txt) MIT terms for the standalone VAD code.
+
+The public CLI still acquires upstream PyAV, Whisper and Piper as separately installed dependencies. The reduced desktop release uses a separately staged Flite helper and, in the frozen application, the first-run wizard obtains the pinned external Silero graph with user consent. Neither the Flite executable nor the graph is tracked by this public repository. Desktop binary distributions carry their own third-party notices and matching native source materials.
+
+## Historical v0.9 source preview
 
 Review scope: Windows x64, CPython 3.12, [audited source revision](https://github.com/PradyumnaSupatkar/Noria-AI-Voice-Assistant/tree/07badff2826fadc1eee73bb38defed5b107ea21e). Noria distributes its engine and browser-extension source, tests, benchmark material, documentation, logos, keyword definition and voice manifest. The checkout contains no PortAudio DLLs, Python wheels or model weights. Users obtain Ollama, Python dependencies, native libraries and models separately. Apache-2.0 covers Noria’s own work. Each external component keeps its own terms.
 

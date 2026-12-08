@@ -47,13 +47,15 @@ class SoundDevicePlayer:
     fake ``stream_factory``.
     """
 
-    def __init__(self, *, device: int | None = None, stream_factory=None):
+    def __init__(self, *, device: int | None = None, stream_factory=None, latency=None):
         self.device = device
+        self._latency = latency
         self._factory = stream_factory or _sounddevice_stream
         self._lock = Lock()
         self._queue: deque[_Clip] = deque()
         self._stream = None
         self._rate = None
+        self._channels = None
 
     @property
     def tail_seconds(self) -> float:
@@ -61,18 +63,24 @@ class SoundDevicePlayer:
         latency = getattr(stream, "latency", None) if stream is not None else None
         return float(latency) if isinstance(latency, (int, float)) and 0 <= latency < 2 else .2
 
-    def _open(self, sample_rate: int) -> None:
+    def _open(self, sample_rate: int, channels: int) -> None:
         """Called with the lock held."""
-        if self._stream is not None and self._rate == sample_rate:
+        if self._stream is not None and (self._rate, self._channels) == (sample_rate, channels):
             return
         old, self._stream, self._rate = self._stream, None, None
         if old is not None:
             old.abort()
             old.close()
-        stream = self._factory(samplerate=sample_rate, channels=1, dtype="float32", device=self.device,
-                               callback=self._callback)
-        stream.start()
+        options = {"latency": self._latency} if self._latency is not None else {}
+        stream = self._factory(samplerate=sample_rate, channels=channels, dtype="float32", device=self.device,
+                               callback=self._callback, **options)
+        try:
+            stream.start()
+        except Exception:
+            stream.close()
+            raise
         self._stream, self._rate = stream, sample_rate
+        self._channels = channels
 
     def _callback(self, output, frames, _time, _status) -> None:
         filled = 0
@@ -80,23 +88,29 @@ class SoundDevicePlayer:
             while filled < frames and self._queue:
                 clip = self._queue[0]
                 chunk = clip.audio[clip.position:clip.position + frames - filled]
-                output[filled:filled + len(chunk), 0] = chunk
+                output[filled:filled + len(chunk)] = chunk
                 filled += len(chunk)
                 clip.position += len(chunk)
                 if clip.position >= len(clip.audio):
                     self._queue.popleft()
                     clip.done.set()
-        output[filled:, 0] = 0  # Silence while idle.
+        output[filled:] = 0  # Silence while idle.
 
     def play(self, samples, sample_rate: int, *, cancelled=None) -> None:
         import numpy as np
 
-        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        audio = np.asarray(samples, dtype=np.float32)
+        if audio.ndim != 2 or audio.shape[1] not in (1, 2):
+            audio = audio.reshape(-1, 1)
         if not audio.size:
             return
         clip = _Clip(audio)
         with self._lock:
-            self._open(int(sample_rate))
+            if cancelled is not None and cancelled():
+                return
+            self._open(int(sample_rate), audio.shape[1])
+            if cancelled is not None and cancelled():
+                return
             self._queue.append(clip)
         while not clip.done.wait(POLL_SECONDS):
             if cancelled is not None and cancelled():

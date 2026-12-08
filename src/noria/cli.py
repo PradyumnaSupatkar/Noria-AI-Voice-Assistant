@@ -390,6 +390,8 @@ def _parser() -> argparse.ArgumentParser:
     _chat_options(handsfree, keep_alive=HANDSFREE_KEEP_ALIVE)
     _speech_options(handsfree)
     _voice_options(handsfree, speak_default=True)
+    handsfree.add_argument("--wake-chime", action=argparse.BooleanOptionalAction, default=True,
+                           help="play an acknowledgement after wake when audio output is enabled (default)")
     handsfree.add_argument("--wake-model-dir", type=Path, metavar="PATH", help="complete local sherpa keyword-spotting directory")
     handsfree.add_argument("--wake-phrase", metavar="TEXT", help='what to say to wake Noria; default: the calibrated phrase, else "Hey Noria"')
     handsfree.add_argument("--wake-threshold", type=_finite_range(0, 1), help="keyword detection threshold, 0 to 1; default: from 'noria calibrate-wake', else 0.25")
@@ -627,6 +629,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return run_voice_chat(**speech_options)
             return run_handsfree(
                 **speech_options, wake_model_dir=args.wake_model_dir,
+                wake_chime=args.wake_chime,
                 wake_threshold=args.wake_threshold, wake_score=args.wake_score,
                 wake_phrase=args.wake_phrase, wake_calibration=True,
                 wake_cooldown=args.wake_cooldown, end_silence=args.end_silence,

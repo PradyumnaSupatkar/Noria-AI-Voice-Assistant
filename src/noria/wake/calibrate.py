@@ -205,10 +205,11 @@ def _frame_rms(samples, size: int = 320):
 class _Recorder:
     """One open microphone; native int16 blocks are kept beside the 16 kHz frames to check the audio path."""
 
-    def __init__(self, device) -> None:
+    def __init__(self, device, checkpoint=lambda: None) -> None:
         from noria.audio.streaming import MicrophoneStream
         self._native: list = []
         self._keep_native = False
+        self._checkpoint = checkpoint
         self.microphone = MicrophoneStream(device=device, on_native_audio=self._observe)
 
     def _observe(self, pcm: bytes, _rate: int) -> None:
@@ -231,6 +232,7 @@ class _Recorder:
         frames, wanted, lost = [], int(seconds * SAMPLE_RATE), 0.0
         try:
             while len(frames) * FRAME < wanted:
+                self._checkpoint()
                 frame = self.microphone.read_frame(timeout=.2)
                 if self.microphone.take_gap() is not None:
                     lost += self.microphone.take_gap_seconds() or .02
@@ -359,6 +361,8 @@ def record_long(recorder: _Recorder, console: _Console, text: str, seconds: floa
         if left % 10 == 0 and left not in marks and left > 0:
             marks.add(left)
             print(f"  {left} s left...", flush=True)
+            if hasattr(console, "status"):
+                console.status(f"Recording now. {left} seconds left.")
     audio, _ = recorder.record(seconds, on_frame=tick)
     print("  Done.")
     return audio
@@ -407,19 +411,22 @@ def check(current: wake_settings.WakeSettings) -> int:
     return 0 if result.good else 1
 
 
-def load_parts():
+def load_parts(vad_graph=None):
     """The VAD and the speech recogniser that calibration and the live check use."""
     from noria.audio.vad import StreamingVad
     from noria.speech.models import SpeechError
     from noria.speech.parakeet import ParakeetRecognizer
     try:
-        return StreamingVad(), ParakeetRecognizer()
+        if vad_graph is None:
+            return StreamingVad(), ParakeetRecognizer()
+        return StreamingVad(graph=vad_graph), ParakeetRecognizer(vad_graph=vad_graph)
     except SpeechError as exc:
         raise WakeError(f"The wake check needs the local speech model: {exc}") from exc
 
 
 def calibrate(*, device: int | None = None, phrase: str | None = None, takes: int = 10, talk: float = TALK_SECONDS,
-              room: float = ROOM_SECONDS, model_dir=None, source: Path | None = None, keep: bool | None = None) -> int:
+              room: float = ROOM_SECONDS, model_dir=None, source: Path | None = None, keep: bool | None = None,
+              console=None, vad_graph=None, checkpoint=lambda: None, progress=lambda _message: None) -> int:
     import numpy as np
     from .learn import learn
     from . import verify
@@ -427,8 +434,9 @@ def calibrate(*, device: int | None = None, phrase: str | None = None, takes: in
     phrase = " ".join(wake_phrase.words(phrase or current.phrase)) or wake_settings.DEFAULT_PHRASE
     path = validate_model(model_dir)
     wake_phrase.tokens(phrase, path)
-    vad, recognizer = load_parts()
-    console = _Console()
+    vad, recognizer = load_parts() if vad_graph is None else load_parts(vad_graph)
+    provided_console = console is not None
+    console = console if provided_console else _Console()
     device_name = current.device_name
     level = {}
     if source is not None:
@@ -437,14 +445,16 @@ def calibrate(*, device: int | None = None, phrase: str | None = None, takes: in
               f"{len(noise) / SAMPLE_RATE:.0f} s of room noise.")
     else:
         print(f'Wake calibration for "{phrase}". About 8 minutes; everything stays on this PC.')
-        device = choose_device(console, device, current.device_name)
-        with _Recorder(device) as recorder:
+        if not provided_console:
+            device = choose_device(console, device, current.device_name)
+        with (_Recorder(device, checkpoint) if provided_console else _Recorder(device)) as recorder:
             info = recorder.microphone.device_info
             device_name = info.name
             while True:
                 level = level_check(recorder, console, phrase)
                 if not level["warnings"]:
                     break
+                progress(" ".join(level["warnings"]))
                 if level["low_volume"]:
                     # Calibrating on quiet takes would tune the detector to a volume the user is about to change.
                     if console.ask("Check the level again? [Y/n] ").casefold() not in {"", "y", "yes"} or not console.interactive:
@@ -475,22 +485,30 @@ def calibrate(*, device: int | None = None, phrase: str | None = None, takes: in
         else:
             print("The recordings will not be saved.")
     learning, held_back = recorded[:LEARN_TAKES], recorded[LEARN_TAKES:]
+    checkpoint()
+    progress("Learning the wake word from held-in samples. This can take several minutes.")
     print(f"Learning from {len(learning)} takes; {len(held_back)} are held back. This takes about 3 minutes...", flush=True)
     new = wake_settings.WakeSettings(phrase=phrase, device_name=device_name)
     learned = learn(learning, vad, path, phrase, threshold=new.threshold, score=new.score, trailing_blanks=new.trailing_blanks)
     new.learned, new.voice_cutoff = learned.spellings, learned.cutoff
+    checkpoint()
+    progress("Checking held-back speech and room noise.")
     print(f"Learned {len(learned.spellings)} spellings ({len(learned.dropped)} dropped: they also fit everyday phrases, or "
           f"could not be checked) and {len(learned.templates)} voice templates; voice cut-off {learned.cutoff:.2f}.")
     result = score(lambda on_check: make_detector(new, learned.templates, vad, recognizer, model_dir=path, on_check=on_check),
                    held_back, spoken, noise, lead)
     print("Score on sound it did not learn from:")
     print_score(result)
+    progress(f"Held-back wakes {result.hits}/{result.held_back} · false wakes during speech {result.talk_wakes} · "
+             f"false wakes in room noise {result.room_wakes}")
+    checkpoint()
     if not result.good:
         print("This is below the bar (3 of 4 held-back takes, no false wake).")
         if console.ask("Save it anyway? [y/N] ").casefold() not in {"y", "yes"}:
             print("Nothing was changed.")
             return 1
     new.calibrated = datetime.now().isoformat(timespec="seconds")
+    checkpoint()
     new.result = {"score": asdict(result), **({"level": {k: v for k, v in level.items() if k != "warnings"}} if level else {})}
     verify.save_templates(wake_settings.templates_path(), learned.templates)
     saved = wake_settings.save(new)

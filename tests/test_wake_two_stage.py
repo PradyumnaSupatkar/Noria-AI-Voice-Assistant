@@ -4,6 +4,7 @@ the models, except in the one test that plays local Kokoro speech to the real on
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import re
 import unittest
 from unittest.mock import Mock, patch
 
@@ -276,8 +277,10 @@ class RepositoryTests(unittest.TestCase):
             self.skipTest("not a git checkout")
         tracked = index.read_bytes()
         self.assertIn(b"src/noria/wake/keyword.py", tracked)
-        for ending in (b".wav", b".npz"):
-            self.assertNotIn(ending, tracked)
+        # Paths in the index end with a NUL. Only bundled, licensed sounds (the wake chime) may be tracked.
+        paths = re.findall(rb"([\w./ -]+\.(?:wav|npz))\x00", tracked)
+        self.assertEqual([p for p in paths if b"src/noria/wake/assets/" not in p], [])
+        self.assertNotIn(b".npz", tracked)
         self.assertIn("*.wav", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
 
     def test_recordings_and_templates_live_beside_the_settings(self):

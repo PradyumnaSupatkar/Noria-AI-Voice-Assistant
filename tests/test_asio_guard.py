@@ -17,7 +17,7 @@ class AsioGuardTests(unittest.TestCase):
                 self.assertNotIn("SD_ENABLE_ASIO", os.environ)
 
     def test_version(self):
-        self.assertEqual(noria.__version__, "0.10.0")
+        self.assertEqual(noria.__version__, "1.0.0")
 
 
 def _sounddevice_available() -> bool:

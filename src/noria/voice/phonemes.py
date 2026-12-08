@@ -72,19 +72,24 @@ def espeak_to_misaki(phonemes: str, *, british: bool = False) -> str:
 
 
 class KokoroPhonemizer:
-    def __init__(self, lexicon_path: Path, tokens_path: Path, lang: str):
+    def __init__(self, lexicon_path: Path, tokens_path: Path, lang: str, *, fallback=None):
         self.lang = lang
         self.lexicon = load_lexicon(lexicon_path)
         self.tokens = load_tokens(tokens_path)
-        _espeak()
-        self.fallback = lru_cache(maxsize=4096)(self._fallback)
+        if fallback is None:
+            _espeak()
+            fallback = self._fallback
+        self.fallback = lru_cache(maxsize=4096)(fallback)
 
     def _fallback(self, word: str) -> str:
         return espeak_to_misaki(" ".join(espeak_phonemes(word, self.lang)).strip(), british=self.lang != "en-us")
 
+    def _tokens(self, text: str):
+        return _TOKEN.findall(text)
+
     def phonemes(self, text: str) -> str:
         pieces = []
-        for token in _TOKEN.findall(text):
+        for token in self._tokens(text):
             if token in PUNCTUATION:
                 if pieces:
                     pieces[-1] += token

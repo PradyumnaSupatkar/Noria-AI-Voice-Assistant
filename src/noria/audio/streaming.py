@@ -2,7 +2,6 @@
 
 from collections import deque
 from collections.abc import Callable
-from fractions import Fraction
 from queue import Empty, Full, Queue
 from threading import Lock
 from time import monotonic
@@ -37,13 +36,12 @@ class StreamingResampler:
         self.sample_rate = sample_rate
         self._on_resampled_audio = on_resampled_audio
         self.diagnostic_errors: list[str] = []
-        self._position = 0
         self._pending = np.empty(0, dtype=np.float32)
         self._resampler = None
         if sample_rate != SAMPLE_RATE:
-            import av
+            from noria.audio.ffmpeg_resampler import FFmpegResampler
 
-            self._resampler = av.AudioResampler(format="fltp", layout="mono", rate=SAMPLE_RATE)
+            self._resampler = FFmpegResampler(sample_rate)
 
     def feed(self, pcm: bytes) -> list:
         """Accept mono int16 PCM; emit complete contiguous float32 frames only.
@@ -61,14 +59,8 @@ class StreamingResampler:
         if self._resampler is None:
             parts = [source.astype(np.float32) / np.float32(32768.0)]
         else:
-            import av
-
-            frame = av.AudioFrame.from_ndarray(source.reshape(1, -1), format="s16", layout="mono")
-            frame.sample_rate = self.sample_rate
-            frame.time_base = Fraction(1, self.sample_rate)
-            frame.pts = self._position
-            parts = [part.to_ndarray().reshape(-1) for part in self._resampler.resample(frame)]
-        self._position += source.size
+            converted = self._resampler.feed(pcm)
+            parts = [converted] if converted.size else []
         if self._on_resampled_audio is not None and parts:
             # Observe only NEW output, before clipping/framing. A copy keeps
             # diagnostic code from modifying the samples delivered to models.
@@ -84,6 +76,12 @@ class StreamingResampler:
         result = [combined[offset:offset + FRAME_SAMPLES].copy() for offset in range(0, complete, FRAME_SAMPLES)]
         self._pending = combined[complete:].copy()
         return result
+
+    def close(self) -> None:
+        """Release the native filter context, if this rate needs one."""
+        if self._resampler is not None:
+            self._resampler.close()
+            self._resampler = None
 
 
 class MicrophoneStream:
@@ -296,6 +294,9 @@ class MicrophoneStream:
 
     def close(self) -> None:
         self.pause()
+        if self._resampler is not None:
+            self._resampler.close()
+            self._resampler = None
         stream, self._stream = self._stream, None
         if stream is not None:
             try:

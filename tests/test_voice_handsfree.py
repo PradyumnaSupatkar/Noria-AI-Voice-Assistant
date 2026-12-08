@@ -142,7 +142,7 @@ class HandsfreeVoiceTests(unittest.TestCase):
         texts = iter(texts)
         self.recognizer.transcribe.side_effect = lambda *_a, **_k: Transcript(next(texts), "en", .99, .32, -10, -20, 0, -.1, .01, 1)
         defaults = dict(end_silence=.128, initial_timeout=.512, max_utterance=1.024, pre_roll=.064,
-                        wake_cooldown=0, speak=speaker is not None, conversation=0)
+                        wake_cooldown=0, speak=speaker is not None, conversation=0, wake_chime=False)
         defaults.update(options)
         output, errors = StringIO(), StringIO()
         with patch("noria.handsfree.MicrophoneStream", return_value=self.microphone), \

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "noria-local-desktop-runtime"
+version = "1.0.0"
+description = "The local speech and automation runtime for Noria Desktop"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "licenses/*.txt", "licenses/*.md"]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "anyascii==0.3.3",
+    "numpy==2.5.4",
+    "onnxruntime==1.32.0",
+    "sherpa-onnx==2.0.1",
+    "sounddevice==0.5.6+noria.1",
+    "pywinauto==0.6.9",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["noria", "noria.*"]
+
+[tool.setuptools.package-data]
+"noria.wake" = ["*.keywords", "assets/*.wav"]
+"noria.voice" = ["manifests/*.json", "native/*.exe"]
+"noria.audio" = ["native/*.dll", "native/*.onnx", "native/ffmpeg-corresponding-source.zip"]

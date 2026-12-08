@@ -62,7 +62,8 @@ def manifest(asset: VoiceAsset) -> dict[str, tuple[int, str]]:
         raise VoiceError(f"Noria's pinned file list for the {asset.key} voice is missing or invalid.") from exc
     for name in files:
         relative = PurePosixPath(name)
-        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        if (not relative.parts or relative.is_absolute() or ".." in relative.parts
+                or relative.as_posix() != name or "\\" in name or ":" in name):
             raise VoiceError(f"Noria's pinned file list for {asset.key} contains an unsafe path.")
     return files
 
@@ -189,11 +190,12 @@ def _download(asset: VoiceAsset, destination: Path) -> None:
         raise VoiceError(f"The downloaded {asset.archive} failed size/SHA-256 verification.")
 
 
-def _extract(asset: VoiceAsset, archive: Path, staging: Path) -> None:
+def _extract(asset: VoiceAsset, archive: Path, staging: Path, *, checkpoint=lambda: None) -> None:
     wanted = manifest(asset)
     found = set()
     with tarfile.open(archive, "r:bz2") as bundle:
         for member in bundle:
+            checkpoint()
             parts = PurePosixPath(member.name).parts
             if len(parts) < 2 or parts[0] != asset.root:
                 continue
@@ -201,7 +203,7 @@ def _extract(asset: VoiceAsset, archive: Path, staging: Path) -> None:
             if relative not in wanted:
                 continue  # Only pinned files are kept.
             size, digest = wanted[relative]
-            if not member.isfile() or member.size != size:
+            if relative in found or not member.isfile() or member.size != size:
                 raise VoiceError(f"Archive member {relative} is not the pinned regular file.")
             target = staging.joinpath(*parts[1:])
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -209,6 +211,7 @@ def _extract(asset: VoiceAsset, archive: Path, staging: Path) -> None:
             hasher = hashlib.sha256()
             with source, target.open("wb") as output:
                 while block := source.read(1 << 20):
+                    checkpoint()
                     output.write(block)
                     hasher.update(block)
             if hasher.hexdigest() != digest:

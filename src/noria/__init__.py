@@ -9,4 +9,4 @@ import os as _os
 # before anything in Noria can import sounddevice.
 _os.environ.pop("SD_ENABLE_ASIO", None)
 
-__version__ = "0.10.0"
+__version__ = "1.0.0"

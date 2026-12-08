@@ -27,6 +27,15 @@ def acquire():
     return _acquire(sys.platform)
 
 
+def release_unused(handle):
+    """Release a lease if capture startup failed before a microphone was opened."""
+    if handle is not None:
+        close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+        close.argtypes = [wintypes.HANDLE]
+        close.restype = wintypes.BOOL
+        close(handle)
+
+
 def _acquire(platform):
     if platform != "win32":
         return None

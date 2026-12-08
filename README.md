@@ -5,6 +5,10 @@
 <h1 align="center">Noria</h1>
 
 <p align="center">
+  <a href="https://trynoria.com">trynoria.com</a>
+</p>
+
+<p align="center">
   <strong>Your computer. Your AI. Your control.</strong>
 </p>
 

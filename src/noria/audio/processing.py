@@ -38,17 +38,13 @@ def to_16khz(pcm: bytes, sample_rate: int, *, gain_db: float = 0.0) -> np.ndarra
     if sample_rate == WHISPER_SAMPLE_RATE:
         audio = source.astype(np.float32) / np.float32(32768.0)
     else:
-        import av
+        from .ffmpeg_resampler import FFmpegResampler
 
-        frame = av.AudioFrame.from_ndarray(source.reshape(1, -1), format="s16", layout="mono")
-        frame.sample_rate = sample_rate
-        resampler = av.AudioResampler(format="fltp", layout="mono", rate=WHISPER_SAMPLE_RATE)
-        frames = resampler.resample(frame)
-        frames.extend(resampler.resample(None))
-        audio = (
-            np.concatenate([part.to_ndarray().reshape(-1) for part in frames])
-            if frames else np.empty(0, dtype=np.float32)
-        )
+        with FFmpegResampler(sample_rate) as resampler:
+            parts = [resampler.feed(pcm), resampler.feed(None)]
+        audio = np.concatenate([part for part in parts if part.size]) if any(
+            part.size for part in parts
+        ) else np.empty(0, dtype=np.float32)
         if audio.size == 0:
             raise ValueError("Audio is too short to resample at this input rate.")
     audio = np.ascontiguousarray(audio, dtype=np.float32)

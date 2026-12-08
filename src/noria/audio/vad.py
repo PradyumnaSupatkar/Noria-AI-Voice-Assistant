@@ -10,13 +10,18 @@ from noria.audio.streaming import FRAME_SAMPLES, SAMPLE_RATE
 class StreamingVad:
     """Reuse Faster-Whisper's CPU graph, keeping this stream's own RNN state."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, graph=None) -> None:
         try:
-            import onnxruntime
-            onnxruntime.disable_telemetry_events()
-            from faster_whisper.vad import get_vad_model
+            if graph is None:
+                import onnxruntime
+                onnxruntime.disable_telemetry_events()
+                from faster_whisper.vad import get_vad_model
 
-            self._session = get_vad_model().session
+                self._session = get_vad_model().session
+            else:
+                from .silero import get_vad_model
+
+                self._session = get_vad_model(graph).session
             self.reset()
         except Exception as exc:
             raise AudioError("Could not load the bundled local Silero VAD. Check the existing speech dependencies.") from exc

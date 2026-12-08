@@ -101,10 +101,14 @@ class ParakeetRecognizer:
 
     name = NAME
 
-    def __init__(self, model_dir: str | Path = PARAKEET_DIR) -> None:
+    def __init__(self, model_dir: str | Path = PARAKEET_DIR, *, vad_graph: Path | None = None) -> None:
         # Sizes only at load time (hashing 670 MB per start is slow); setup-model checks hashes.
         path = verify(model_dir, hashes=False)
         try:
+            if vad_graph is not None:
+                from noria.audio.silero import get_vad_model
+
+                get_vad_model(vad_graph)
             from noria.wake.privacy import configure_runtime
             configure_runtime()  # Telemetry off in sherpa's bundled ONNX Runtime before model creation.
             import sherpa_onnx
@@ -115,9 +119,16 @@ class ParakeetRecognizer:
         except Exception as exc:
             raise SpeechError(f"Could not load the local Parakeet model at {path}: {exc}. No download was "
                               "attempted.") from exc
-        self._vad = None
+        self._vad_graph = vad_graph
 
     def _speech_seconds(self, audio) -> float:
+        if self._vad_graph is not None:
+            from noria.audio.silero import VadOptions, get_speech_timestamps
+
+            spans = get_speech_timestamps(
+                audio, VadOptions(min_silence_duration_ms=300, speech_pad_ms=200), graph=self._vad_graph,
+            )
+            return sum(span["end"] - span["start"] for span in spans) / 16000
         try:
             from faster_whisper.vad import VadOptions, get_speech_timestamps
             spans = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=300, speech_pad_ms=200))

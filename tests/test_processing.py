@@ -4,16 +4,14 @@ import math
 import unittest
 
 try:
-    import av
     import numpy as np
 except ImportError:
-    av = None
     np = None
 
 from noria.audio.processing import to_16khz
 
 
-@unittest.skipIf(av is None or np is None, "Install Noria's speech dependencies to test resampling")
+@unittest.skipIf(np is None, "Install NumPy to test resampling")
 class ProcessingTests(unittest.TestCase):
     @staticmethod
     def tone(sample_rate, frequency, seconds=1.0, amplitude=0.5):

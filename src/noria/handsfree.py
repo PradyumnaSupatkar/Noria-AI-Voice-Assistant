@@ -93,7 +93,7 @@ class HandsfreeFrontend:
     conversation (commands without the wake word, until "goodbye") is open.
     """
 
-    def __init__(self, detector, vad, config: UtteranceConfig, *, cooldown: float = 2.0):
+    def __init__(self, detector, vad, config: UtteranceConfig, *, cooldown: float = 2.0, chime=None):
         if isinstance(cooldown, bool) or not isinstance(cooldown, (int, float)) or not isfinite(cooldown) or not 0 <= cooldown <= 30:
             raise ValueError("Wake cooldown must be finite and between 0 and 30 seconds.")
         self.detector, self.vad, self.config = detector, vad, config
@@ -102,12 +102,15 @@ class HandsfreeFrontend:
         self._pre_roll = deque(maxlen=ceil(config.pre_roll * SAMPLE_RATE / FRAME_SAMPLES))
         self.collector = None
         self.follow_up = False
+        self.chime = chime
+        self._wake_pending = False
 
     @property
     def active(self) -> bool:
         return self.collector is not None
 
     def reset(self) -> None:
+        self._wake_pending = False
         self.collector = None
         self.follow_up = False
         self._pre_roll.clear()
@@ -131,6 +134,7 @@ class HandsfreeFrontend:
         """Start capturing a command now: after the wake word, or on the push-to-talk hotkey."""
         import numpy as np
 
+        self._wake_pending = False
         self.collector = UtteranceCollector(self.config)
         context = (np.concatenate(tuple(self._pre_roll)) if self._pre_roll and keep_context
                    else np.empty(0, dtype=np.float32))
@@ -139,11 +143,23 @@ class HandsfreeFrontend:
         self._pre_roll.clear()
         self.vad.reset()
 
+    def acknowledge_wake(self) -> None:
+        if self.active and self._wake_pending:
+            self._wake_pending = False
+            if self.chime is not None:
+                self.chime.play_once()
+
     def feed(self, frame, *, now: float, keep_context: bool = True) -> FrontendEvent | None:
         """``keep_context=False`` (used while Noria is speaking) means a wake
         starts a capture without pre-roll, so no playback audio reaches Whisper."""
         import numpy as np
 
+        if self.chime is not None:
+            # A completed or cancelled turn may leave the acknowledgement
+            # audible briefly. Only an already-armed collector feeds during it.
+            if self.collector is None and self.chime.output_active():
+                return None
+            frame = self.chime.remove_echo(frame)
         if self.collector is not None:
             event = self.collector.push(frame, self.vad.probability(frame))
             if event is None:
@@ -162,6 +178,7 @@ class HandsfreeFrontend:
             raise WakeError("The wake detector returned an unexpected keyword; no turn was activated.")
         self._next_wake = now + self.cooldown
         self.start_capture(keep_context=keep_context)
+        self._wake_pending = True
         return FrontendEvent("wake", detector_seconds=elapsed)
 
 
@@ -256,6 +273,7 @@ def run_handsfree(
     end_silence: float = .8, initial_timeout: float = 5.0,
     max_utterance: float = 15.0, pre_roll: float = 0.0, vad_threshold: float = .5,
     speak: bool = False, tts_engine: str = "kokoro", voice: str | None = None,
+    wake_chime: bool = True,
     voice_model_dir: Path | None = None, speech_rate: float = 1.0,
     follow_up: float = FOLLOW_UP_SECONDS,
     conversation: float = CONVERSATION_SECONDS,
@@ -280,6 +298,7 @@ def run_handsfree(
     """
     chat._check_engine(engine)
     speaker = None
+    chime = None
     extra = {**({} if interpret else {"interpret": False}), **({} if confident else {"confident": False})}
     agent = None  # The action engine, created with the Ollama client on the first awakened command.
 
@@ -349,6 +368,11 @@ def run_handsfree(
         speaker = chat._open_speaker(speak=speak, tts_engine=tts_engine, voice=voice,
                                      voice_model_dir=voice_model_dir, speech_rate=speech_rate,
                                      tts_threads=tts_threads)
+        if wake_chime and speak and tts_engine != "none":
+            from noria.wake.chime import WakeChime
+
+            chime = WakeChime(device=getattr(getattr(speaker, "player", None), "device", None))
+            frontend.chime = chime
         commands = ConsoleCommands()
 
         def start_agent():
@@ -410,6 +434,8 @@ def run_handsfree(
                                 clear_consent()
                                 end_conversation()
                                 silence("Speech stopped.")
+                                if chime is not None:
+                                    chime.cancel()
                                 microphone.pause()
                                 frontend.reset()
                                 if control == "/help":
@@ -511,6 +537,8 @@ def run_handsfree(
                                 print("\nHands-free chat ended.")
                                 return 0
                             print("\nVoice turn cancelled; no message was sent.")
+                            if chime is not None:
+                                chime.cancel()
                             microphone.pause()
                             frontend.reset()
                             microphone.resume()
@@ -523,6 +551,7 @@ def run_handsfree(
                             continue
                         if event.status == "wake":
                             silence("Speech stopped.")
+                            frontend.acknowledge_wake()
                             wake_started = perf_counter()
                             vad_started = False
                             print("Wake word detected.\nListening...", flush=True)
@@ -635,6 +664,8 @@ def run_handsfree(
                 where = _where(speaking(), frontend.active)
                 now = perf_counter()
                 failures.append(now)
+                if chime is not None:
+                    chime.cancel()
                 while failures and now - failures[0] > REOPEN_WINDOW_SECONDS:
                     failures.popleft()
                 frontend.reset()
@@ -658,6 +689,8 @@ def run_handsfree(
         print("\nHands-free chat ended.")
         return 0
     finally:
+        if chime is not None:
+            chime.cancel()
         chat._close_speaker(speaker)
         if "hotkey" in locals() and hotkey is not None:
             hotkey.close()

@@ -89,8 +89,12 @@ def _speaker_id(voice, table: dict[str, int], engine: str) -> int:
     raise VoiceError(f"Unknown {engine} voice {voice!r}; use one of: {known}.")
 
 
+class VoiceAssetsUnavailable(VoiceError):
+    """The selected voice is missing required model files."""
+
+
 def _missing(engine: str, path: Path, missing, voice=None) -> VoiceError:
-    return VoiceError(
+    return VoiceAssetsUnavailable(
         f"The {engine} voice is not installed or is incomplete at {path}; missing: "
         f"{', '.join(missing)}. No download was attempted. Run '{setup_hint(engine, voice)}' to install it."
     )
@@ -225,6 +229,10 @@ class KokoroEngine(_SherpaEngine):
     preferred = ("model.onnx",)
     voices = KOKORO_VOICES
 
+    def __init__(self, model_dir=None, *, voice=None, speed=1.0, num_threads=None, pronunciation="piper"):
+        self.pronunciation = pronunciation
+        super().__init__(model_dir, voice=voice, speed=speed, num_threads=num_threads)
+
     @property
     def british(self) -> bool:
         voice = self.voice or ""
@@ -234,6 +242,11 @@ class KokoroEngine(_SherpaEngine):
     def _phonemizer(self, lang: str):
         from .phonemes import KokoroPhonemizer
         lexicon = "lexicon-gb-en.txt" if self.british else "lexicon-us-en.txt"
+        if self.pronunciation == "flite":
+            from .flite import FliteKokoroPhonemizer
+
+            return FliteKokoroPhonemizer(self.model_dir / lexicon, self.model_dir / "tokens.txt",
+                                        british=self.british)
         return KokoroPhonemizer(self.model_dir / lexicon, self.model_dir / "tokens.txt",
                                 # This espeak-ng build calls British English "en" (no "en-gb").
                                 "en" if self.british else "en-us")
@@ -290,9 +303,10 @@ ENGINE_CLASSES = {"kokoro": KokoroEngine}
 
 
 def load_engine(name: str = DEFAULT_ENGINE, *, model_dir=None, voice=None, speed: float = 1.0,
-                num_threads: int | None = None) -> SpeechEngine:
+                num_threads: int | None = None, pronunciation="piper") -> SpeechEngine:
     if name == "none":
         return NullEngine()
     if name not in ENGINE_CLASSES:
         raise VoiceError(f"Unknown speech engine {name!r}; choose one of: {', '.join(ENGINE_NAMES)}.")
-    return ENGINE_CLASSES[name](model_dir, voice=voice, speed=speed, num_threads=num_threads)
+    options = {"pronunciation": pronunciation} if pronunciation != "piper" else {}
+    return ENGINE_CLASSES[name](model_dir, voice=voice, speed=speed, num_threads=num_threads, **options)
