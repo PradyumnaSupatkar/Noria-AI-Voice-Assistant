@@ -326,12 +326,29 @@ async function pageAction(action, args) {
     if (role === "textbox" || role === "searchbox" || role === "combobox" || el.isContentEditable) return "field";
     return "";
   };
-  const collect = () => {
-    const out = [], seen = new Set();
-    const nodes = document.querySelectorAll('a[href], button, input, textarea, select, [role=button], [role=link], ' +
-                                            '[role=textbox], [role=searchbox], [role=combobox], h1, h2, h3');
+  // Every match in the page, open shadow roots included (YouTube and other component sites put controls there).
+  const deepAll = (selector) => {
+    const out = [];
+    const walk = (root) => {
+      out.push(...root.querySelectorAll(selector));
+      for (const el of root.querySelectorAll("*")) if (el.shadowRoot) walk(el.shadowRoot);
+    };
+    walk(document);
+    return out;
+  };
+  const byNoriaId = (id) => deepAll('[data-noria-id="' + String(id).replace(/[^0-9]/g, "") + '"]')[0] || null;
+  const inView = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+  };
+  // All named elements, then at most MAX of them: those naming what was asked for first, then those on screen,
+  // each in page order. A long page (a YouTube watch page) no longer hides its own controls past the cap.
+  const collect = (want) => {
+    const out = [], seen = new Set(), SCAN = 3000;
+    const nodes = deepAll('a[href], button, input, textarea, select, [role=button], [role=link], ' +
+                          '[role=textbox], [role=searchbox], [role=combobox], h1, h2, h3');
     for (const el of nodes) {
-      if (out.length >= MAX) break;
+      if (out.length >= SCAN) break;
       const role = roleOf(el);
       if (!role || !visible(el) || el.closest("[aria-hidden=true]")) continue;
       const name = nameOf(el);
@@ -343,9 +360,11 @@ async function pageAction(action, args) {
       if (role === "link") {
         try { const url = new URL(el.href, location.href); row.href = (url.host + url.pathname).slice(0, 120); } catch (e) {}
       }
+      row.rank = (want && name.toLowerCase().includes(want) ? 0 : 2) + (inView(el) ? 0 : 1);
       out.push(row);
     }
-    return out;
+    out.sort((a, b) => a.rank - b.rank);  // Stable: page order within each rank.
+    return out.slice(0, MAX).map(({rank, ...row}) => row);
   };
   const page = () => {
     const words = (location.host + location.pathname + " " + document.title).toLowerCase();
@@ -357,27 +376,28 @@ async function pageAction(action, args) {
   const findTarget = async () => {
     const want = text(args.target).toLowerCase();
     for (let i = 0; i < 20; i++) {
-      const rows = collect();
-      const byId = args.id ? document.querySelector('[data-noria-id="' + String(args.id).replace(/[^0-9]/g, "") + '"]') : null;
+      const byId = args.id ? byNoriaId(args.id) : null;
       if (byId) return byId;
+      const rows = collect(want);
       const exact = rows.find((row) => row.name.toLowerCase() === want);
       const loose = exact || rows.find((row) => want && row.name.toLowerCase().includes(want));
-      if (loose) return document.querySelector('[data-noria-id="' + loose.id + '"]');
+      if (loose) return byNoriaId(loose.id);
       await sleep(250);
     }
     return null;
   };
 
   if (action === "read_page") {
-    let rows = collect();
+    const want = text(args.wait).toLowerCase();
+    let rows = collect(want);
     for (let i = 0; i < 8 && rows.filter((row) => row.role !== "heading").length < 3; i++) {  // Pages render late.
       await sleep(250);
-      rows = collect();
+      rows = collect(want);
     }
-    if (args.wait) {
-      for (let i = 0; i < 16 && !rows.some((row) => row.name.toLowerCase().includes(String(args.wait).toLowerCase())); i++) {
+    if (want) {
+      for (let i = 0; i < 16 && !rows.some((row) => row.name.toLowerCase().includes(want)); i++) {
         await sleep(250);
-        rows = collect();
+        rows = collect(want);
       }
     }
     return {done: "read_page", ...page(), elements: rows, truncated: rows.length >= MAX};
@@ -592,10 +612,12 @@ async function pageCommand(action, args) {
     case "like":
     case "dislike": {
       // The page's own Like / Dislike toggle buttons; on: true sets it, false clears it.
-      const pick = (name) => document.querySelector(name + " button, #segmented-" + name.replace("-view-model", "") +
-                                                    " button, ytd-toggle-button-renderer#" + name + " button");
+      // YouTube renders several copies (live: three, the first hidden): use the one on screen.
+      const pick = (name) => [...document.querySelectorAll(name + " button, #segmented-" + name.replace("-view-model", "") +
+                                                           " button, ytd-toggle-button-renderer#" + name + " button")]
+        .find(visible) || null;
       const button = action === "like" ? pick("like-button-view-model") : pick("dislike-button-view-model");
-      if (!visible(button)) return {error: "unsupported"};
+      if (!button) return {error: "unsupported"};
       const on = args.on !== false;
       if ((button.getAttribute("aria-pressed") === "true") !== on) button.click();
       await sleep(300);
