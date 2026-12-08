@@ -19,27 +19,34 @@ _CLOSE = object()
 STOP_ACK_SECONDS = .5
 # The voice adds its own short silence at both ends of every chunk, so all chunk
 # joins sounded alike. Keep only this much of it, then insert the pause chosen
-# from the previous chunk's punctuation (text.pause_after).
+# from the previous chunk's punctuation (text.pause_after), less any time the
+# device already sat idle waiting for the chunk.
 EDGE_THRESHOLD = .01
 EDGE_KEEP_LEAD_SECONDS = .02
 EDGE_KEEP_TAIL_SECONDS = .04
 
 
-def shape_chunk(samples, sample_rate: int, pause: float):
-    """Trim edge silence to a short margin and prepend ``pause`` seconds of silence.
-
-    Audio with nothing above the threshold is left untouched.
-    """
+def trim_edges(samples, sample_rate: int):
+    """Trim edge silence to a short margin; audio with nothing above the threshold is left as is."""
     import numpy as np
 
     audio = np.asarray(samples, dtype=np.float32).reshape(-1)
     loud = np.flatnonzero(np.abs(audio) > EDGE_THRESHOLD)
-    if len(loud):
-        start = max(0, int(loud[0]) - int(EDGE_KEEP_LEAD_SECONDS * sample_rate))
-        stop = min(len(audio), int(loud[-1]) + 1 + int(EDGE_KEEP_TAIL_SECONDS * sample_rate))
-        audio = audio[start:stop]
-    lead = int(max(0.0, pause) * sample_rate)
-    return np.concatenate((np.zeros(lead, dtype=np.float32), audio)) if lead else audio
+    if not len(loud):
+        return audio
+    start = max(0, int(loud[0]) - int(EDGE_KEEP_LEAD_SECONDS * sample_rate))
+    stop = min(len(audio), int(loud[-1]) + 1 + int(EDGE_KEEP_TAIL_SECONDS * sample_rate))
+    return audio[start:stop]
+
+
+def with_pause(samples, sample_rate: int, seconds: float):
+    """Prepend ``seconds`` of silence."""
+    import numpy as np
+
+    lead = int(max(0.0, seconds) * sample_rate)
+    if not lead:
+        return samples
+    return np.concatenate((np.zeros(lead, dtype=np.float32), np.asarray(samples, dtype=np.float32).reshape(-1)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,13 +313,13 @@ class SpeechOutput:
             if not len(samples):
                 self._done()
                 continue
-            samples = shape_chunk(samples, self.engine.sample_rate, pause)
+            samples = trim_edges(samples, self.engine.sample_rate)
             while True:
                 if self._stale(generation):
                     self._done()
                     break
                 try:
-                    self._audio_queue.put((generation, samples, self.engine.sample_rate, turn), timeout=.05)
+                    self._audio_queue.put((generation, samples, self.engine.sample_rate, turn, pause), timeout=.05)
                     break
                 except Full:
                     continue
@@ -322,12 +329,14 @@ class SpeechOutput:
             item = self._audio_queue.get()
             if item is _CLOSE:
                 return
-            generation, samples, sample_rate, turn = item
+            generation, samples, sample_rate, turn, pause = item
             if self._stale(generation):
                 self._done()
                 continue
             if turn is not None:
                 now = self._clock()
+                idle = now - turn.audio_end if turn.audio_end is not None else 0.0
+                samples = with_pause(samples, sample_rate, pause - max(0.0, idle))
                 if turn.first_audio is None:
                     turn.first_audio = now - turn.started
                 turn.schedule(now, len(samples) / sample_rate)

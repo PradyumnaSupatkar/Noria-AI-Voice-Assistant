@@ -1,10 +1,13 @@
 """Pauses between spoken chunks follow the punctuation that ended the previous chunk."""
 
+from time import sleep
 import unittest
 
 import numpy as np
 
-from noria.voice.output import EDGE_KEEP_LEAD_SECONDS, EDGE_KEEP_TAIL_SECONDS, SpeechOutput, shape_chunk
+from noria.voice.output import (
+    EDGE_KEEP_LEAD_SECONDS, EDGE_KEEP_TAIL_SECONDS, SpeechOutput, trim_edges, with_pause,
+)
 from noria.voice.player import FakePlayer
 from noria.voice.text import (
     CLAUSE_PAUSE_SECONDS, JOIN_PAUSE_SECONDS, SENTENCE_PAUSE_SECONDS, pause_after,
@@ -33,7 +36,7 @@ class PauseAfterTests(unittest.TestCase):
 class ShapeChunkTests(unittest.TestCase):
     def test_edge_silence_is_trimmed_to_a_margin_and_pause_prepended(self):
         voice = np.concatenate((np.zeros(300), np.full(100, .5), np.zeros(300))).astype(np.float32)
-        shaped = shape_chunk(voice, RATE, .2)
+        shaped = with_pause(trim_edges(voice, RATE), RATE, .2)
         lead, tail = int(EDGE_KEEP_LEAD_SECONDS * RATE), int(EDGE_KEEP_TAIL_SECONDS * RATE)
         self.assertEqual(len(shaped), 200 + lead + 100 + tail)
         self.assertFalse(shaped[:200 + lead].any())
@@ -41,7 +44,7 @@ class ShapeChunkTests(unittest.TestCase):
 
     def test_silent_audio_is_not_trimmed(self):
         silent = np.zeros(50, np.float32)
-        self.assertEqual(len(shape_chunk(silent, RATE, 0.0)), 50)
+        self.assertEqual(len(trim_edges(silent, RATE)), 50)
 
 
 class RecordingEngine:
@@ -59,6 +62,7 @@ class RecordingPlayer(FakePlayer):
     def play(self, samples, sample_rate, *, cancelled=None):
         self.clips.append(np.asarray(samples))
         super().play(samples, sample_rate, cancelled=cancelled)
+        sleep(len(samples) / sample_rate)  # play in real time, like a device
 
 
 class PipelinePauseTests(unittest.TestCase):
@@ -71,9 +75,26 @@ class PipelinePauseTests(unittest.TestCase):
         self.assertTrue(speaker.wait(5))
         silences = [int((clip == 0).sum()) for clip in player.clips]
         self.assertEqual(silences[0], 0)                                   # reply starts at once
-        self.assertEqual(silences[1], int(SENTENCE_PAUSE_SECONDS * RATE))  # after "Okay."
-        self.assertEqual(silences[2], int(CLAUSE_PAUSE_SECONDS * RATE))    # after "scripting,"
+        # Less the few milliseconds between one clip ending and the next starting.
+        self.assertAlmostEqual(silences[1], SENTENCE_PAUSE_SECONDS * RATE, delta=30)  # after "Okay."
+        self.assertAlmostEqual(silences[2], CLAUSE_PAUSE_SECONDS * RATE, delta=30)    # after "scripting,"
         self.assertEqual(len(player.clips[-1]), silences[-1] + 10)         # nothing after the last chunk
+
+    def test_time_spent_waiting_for_a_chunk_counts_toward_its_pause(self):
+        class Slow(RecordingEngine):
+            def synthesize(self, text):
+                if text != "Okay.":
+                    sleep(.25)  # the device sits idle 0.25 s after "Okay."
+                return super().synthesize(text)
+
+        player = RecordingPlayer()
+        speaker = SpeechOutput(Slow(), player, warn=lambda _m: None)
+        self.addCleanup(speaker.close)
+        speaker.feed("Okay. Then the second one.")
+        speaker.finish_turn()
+        self.assertTrue(speaker.wait(5))
+        added = int((player.clips[1] == 0).sum())
+        self.assertLess(added, (SENTENCE_PAUSE_SECONDS - .15) * RATE)
 
     def test_each_turn_starts_without_a_pause(self):
         player = RecordingPlayer()
