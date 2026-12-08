@@ -3,6 +3,7 @@
 from threading import Event, Thread
 from time import perf_counter, sleep
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -153,7 +154,8 @@ class PersistentStreamTests(unittest.TestCase):
 
 
 class PipelineWithPersistentStreamTests(unittest.TestCase):
-    def test_sentences_play_back_to_back_and_speaking_lasts_through_the_tail(self):
+    @patch("noria.voice.output.pause_after", return_value=0.0)  # back-to-back streaming, not designed pauses
+    def test_sentences_play_back_to_back_and_speaking_lasts_through_the_tail(self, _pause):
         factory = Factory()
         player = SoundDevicePlayer(stream_factory=factory)
         engine = FakeEngine(samples_per_char=1)

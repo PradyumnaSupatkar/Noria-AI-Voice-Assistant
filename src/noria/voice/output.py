@@ -13,10 +13,33 @@ from threading import Condition, Lock, Thread, current_thread
 from time import perf_counter, sleep
 
 from .engines import VoiceError
-from .text import MAX_SPOKEN_SENTENCES, SentenceSplitter, SpokenBudget, speakable
+from .text import MAX_SPOKEN_SENTENCES, SentenceSplitter, SpokenBudget, pause_after, speakable
 
 _CLOSE = object()
 STOP_ACK_SECONDS = .5
+# The voice adds its own short silence at both ends of every chunk, so all chunk
+# joins sounded alike. Keep only this much of it, then insert the pause chosen
+# from the previous chunk's punctuation (text.pause_after).
+EDGE_THRESHOLD = .01
+EDGE_KEEP_LEAD_SECONDS = .02
+EDGE_KEEP_TAIL_SECONDS = .04
+
+
+def shape_chunk(samples, sample_rate: int, pause: float):
+    """Trim edge silence to a short margin and prepend ``pause`` seconds of silence.
+
+    Audio with nothing above the threshold is left untouched.
+    """
+    import numpy as np
+
+    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    loud = np.flatnonzero(np.abs(audio) > EDGE_THRESHOLD)
+    if len(loud):
+        start = max(0, int(loud[0]) - int(EDGE_KEEP_LEAD_SECONDS * sample_rate))
+        stop = min(len(audio), int(loud[-1]) + 1 + int(EDGE_KEEP_TAIL_SECONDS * sample_rate))
+        audio = audio[start:stop]
+    lead = int(max(0.0, pause) * sample_rate)
+    return np.concatenate((np.zeros(lead, dtype=np.float32), audio)) if lead else audio
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +68,7 @@ class SpeechTimings:
 
 class _Turn:
     __slots__ = ("started", "first_audio", "synthesis", "audio", "sentences", "audio_end",
-                 "longest_gap", "total_gap", "llm_rate")
+                 "longest_gap", "total_gap", "llm_rate", "next_pause")
 
     def __init__(self, started: float):
         self.started = started
@@ -55,6 +78,7 @@ class _Turn:
         self.audio_end = None  # clock time at which the audio handed to the player runs out
         self.longest_gap = self.total_gap = 0.0
         self.llm_rate = None
+        self.next_pause = 0.0  # silence before the next chunk, from the last queued chunk's punctuation
 
     def schedule(self, now: float, duration: float) -> None:
         """Model the device timeline: a gap is time it sat idle waiting for the next chunk."""
@@ -218,8 +242,14 @@ class SpeechOutput:
     def _enqueue(self, text: str) -> None:
         with self._idle:
             self._pending += 1
+        turn = self._turn or self._last_turn
+        # The pause goes before the next chunk, not after this one, so the
+        # last chunk of a reply ends without trailing silence.
+        pause = turn.next_pause if turn is not None else 0.0
+        if turn is not None:
+            turn.next_pause = pause_after(text)
         try:
-            self._synth_queue.put_nowait((self._generation, text, self._turn or self._last_turn))
+            self._synth_queue.put_nowait((self._generation, text, turn, pause))
         except Full:
             self.dropped += 1
             self._done()
@@ -258,7 +288,7 @@ class SpeechOutput:
             item = self._synth_queue.get()
             if item is _CLOSE:
                 return
-            generation, text, turn = item
+            generation, text, turn, pause = item
             if self._stale(generation):
                 self._done()
                 continue
@@ -276,6 +306,7 @@ class SpeechOutput:
             if not len(samples):
                 self._done()
                 continue
+            samples = shape_chunk(samples, self.engine.sample_rate, pause)
             while True:
                 if self._stale(generation):
                     self._done()

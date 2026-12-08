@@ -3,7 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from noria import chat
 from noria.brain.ollama import ChatEvent, GenerationSettings
@@ -43,7 +43,8 @@ class SlowEngine:
 
 
 class PlayerStarvationTests(unittest.TestCase):
-    def test_pipeline_records_gaps_when_synthesis_cannot_keep_up(self):
+    @patch("noria.voice.output.pause_after", return_value=0.0)  # measure starvation, not designed pauses
+    def test_pipeline_records_gaps_when_synthesis_cannot_keep_up(self, _pause):
         speaker = SpeechOutput(SlowEngine(), Mock(spec=["play", "stop"]), warn=lambda _m: None)
         self.addCleanup(speaker.close)
         speaker.feed("One. Two. Three.")

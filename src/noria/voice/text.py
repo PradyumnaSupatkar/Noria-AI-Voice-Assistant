@@ -39,6 +39,24 @@ _COMPLETE_WORD = re.compile(r"\S+(?=\s)")
 _WORD = re.compile(r"\S+")
 
 
+# Silence placed between two spoken chunks, chosen by how the earlier one ends.
+# Each chunk is synthesised on its own, so the voice's own pauses at these
+# points are lost; output.py trims the voice's edge silence and inserts these.
+SENTENCE_PAUSE_SECONDS = .35   # after . ! ?
+CLAUSE_PAUSE_SECONDS = .18     # after , ; : or a dash
+JOIN_PAUSE_SECONDS = 0.0       # after a cut with no punctuation
+
+
+def pause_after(spoken: str) -> float:
+    """Seconds of silence to leave after a spoken chunk, from its final punctuation."""
+    end = spoken.rstrip().rstrip(_CLOSERS) if isinstance(spoken, str) else ""
+    if end.endswith(tuple(_TERMINATORS) + ("…",)):
+        return SENTENCE_PAUSE_SECONDS
+    if end.endswith((",", ";", ":", "-", "–", "—")):
+        return CLAUSE_PAUSE_SECONDS
+    return JOIN_PAUSE_SECONDS
+
+
 @dataclass(frozen=True, slots=True)
 class Chunk:
     text: str
