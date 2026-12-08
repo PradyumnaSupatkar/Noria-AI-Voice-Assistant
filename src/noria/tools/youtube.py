@@ -349,6 +349,8 @@ def _run(args: dict, context: ToolContext) -> ToolOutcome:
     bridge = getattr(context, "browser", None)
     from noria.browser.bridge import BridgeError, BridgeOutdated, BridgeUnavailable
     try:
+        if bridge is not None and not bridge.connected and hasattr(bridge, "wait_for_connection"):
+            bridge.wait_for_connection()  # Only waits in the first seconds after Noria started.
         if bridge is None or not bridge.connected:
             raise BridgeUnavailable("not connected")
         if action == "restart":

@@ -133,6 +133,12 @@ class BrowserConnection:
                 self._on_close(self)
 
 
+# The browser's host retries the pipe every 2 s, so just after Noria starts the extension may not have
+# connected yet (live: the first page read said it wasn't connected). Requests in that window wait briefly.
+STARTUP_GRACE_SECONDS = 20.0
+STARTUP_WAIT_SECONDS = 3.0
+
+
 class BrowserBridge:
     """The bridge as tools see it: ``youtube(action, args)`` and ``connected``."""
 
@@ -141,6 +147,7 @@ class BrowserBridge:
         self._connections: dict[str, BrowserConnection] = {}
         self._lock = threading.Lock()
         self.error: str | None = None
+        self.started_at: float | None = None
 
     def start(self) -> "BrowserBridge":
         """Open the pipe and accept hosts in the background. Failure leaves the bridge
@@ -153,7 +160,22 @@ class BrowserBridge:
                 self.error = str(exc)
                 return self
         threading.Thread(target=self._accept_loop, name="noria-bridge-accept", daemon=True).start()
+        self.started_at = time.monotonic()
         return self
+
+    def wait_for_connection(self, timeout: float = STARTUP_WAIT_SECONDS) -> bool:
+        """Just after start, wait up to ``timeout`` for a browser to connect; later, never wait.
+        True when a browser is connected."""
+        if self.connected:
+            return True
+        if self.started_at is None or time.monotonic() - self.started_at > STARTUP_GRACE_SECONDS:
+            return False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(.1)
+            if self.connected:
+                return True
+        return False
 
     def _accept_loop(self) -> None:
         while True:

@@ -227,6 +227,26 @@ class BridgeTests(unittest.TestCase):
             bridge.youtube("pause", {})
 
 
+class StartupWaitTests(unittest.TestCase):
+    def test_a_request_just_after_start_waits_for_the_extension(self):
+        import time
+        from types import SimpleNamespace
+        bridge = BrowserBridge()
+        bridge.started_at = time.monotonic()
+        threading.Timer(.3, lambda: bridge.add_connection(SimpleNamespace(browser="chrome", closed=False))).start()
+        self.assertTrue(bridge.wait_for_connection(3))
+        self.assertEqual(bridge.connected, ("chrome",))
+
+    def test_later_requests_and_unstarted_bridges_never_wait(self):
+        import time
+        bridge = BrowserBridge()
+        started = time.monotonic()
+        self.assertFalse(bridge.wait_for_connection(3))  # Never started.
+        bridge.started_at = time.monotonic() - 60
+        self.assertFalse(bridge.wait_for_connection(3))  # Long after start: not connected means not set up.
+        self.assertLess(time.monotonic() - started, .5)
+
+
 class FakeRegistry:
     def __init__(self) -> None:
         self.values: dict[str, str] = {}

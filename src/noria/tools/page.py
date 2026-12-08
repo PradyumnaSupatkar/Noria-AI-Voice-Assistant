@@ -44,6 +44,8 @@ _FILLER = frozenset({"the", "a", "an", "link", "button", "on", "page", "tab", "t
 
 def _bridge(context: ToolContext):
     bridge = getattr(context, "browser", None)
+    if bridge is not None and not getattr(bridge, "connected", ()) and hasattr(bridge, "wait_for_connection"):
+        bridge.wait_for_connection()  # Only waits in the first seconds after Noria started.
     return bridge if bridge is not None and getattr(bridge, "connected", ()) else None
 
 
