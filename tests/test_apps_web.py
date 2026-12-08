@@ -230,6 +230,29 @@ class WebTests(unittest.TestCase):
         self.assertEqual(desktop.opened_urls[-1:], ["https://leetcode.com/"])
         self.assertIn("chrome", result.text.casefold())
 
+    def test_web_search_uses_the_browsers_own_engine_and_the_users_words(self):
+        engine, desktop, _model = make_engine([call("web_search", query="flights for zurich")], "Searched.")
+        bridge = FakeBrowserBridge(browsers=("brave",))
+        engine.context.browser = bridge
+        engine.respond("search flights to Zurich")
+        self.assertEqual(bridge.effects, ["web:brave:search=flights to Zurich"])
+        self.assertEqual(desktop.opened_urls, [])
+        # Without the extension (or in a browser it isn't connected to), DuckDuckGo as before.
+        engine, desktop, _model = make_engine([call("web_search", query="flights for zurich")], "Searched.")
+        engine.respond("search flights to Zurich")
+        self.assertEqual(desktop.opened_urls, ["https://duckduckgo.com/?q=flights+to+Zurich"])
+        engine, desktop, _model = make_engine([call("web_search", query="flights to zurich")], "Searched.")
+        engine.context.browser = FakeBrowserBridge(browsers=("brave",))
+        engine.respond("search flights to Zurich in chrome")
+        self.assertEqual(engine.context.browser.effects, [])
+        self.assertEqual(len(desktop.opened_urls), 1)
+
+    def test_a_reworded_query_keeps_the_users_words_and_a_new_one_is_kept(self):
+        from noria.tools.web import user_query
+        self.assertEqual(user_query("search flights to Zurich", "flights for zurich"), "flights to Zurich")
+        self.assertEqual(user_query("search cheap flights", "cheap flights zurich"), "cheap flights zurich")
+        self.assertEqual(user_query("what time is it", "time"), "time")
+
     def test_not_connected_navigation_opens_the_browser(self):
         engine, desktop, _model = make_engine([call("navigate", url="https://example.com")], "Opened it.")
         engine.respond("navigate this page to example.com")

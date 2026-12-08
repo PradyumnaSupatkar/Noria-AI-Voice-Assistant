@@ -15,7 +15,7 @@ const ACTIONS = new Set([
   "volume", "mute", "search", "play_result", "now_playing", "skip_ad", "play_latest", "like", "dislike",
 ]);
 const MAX_TEXT = 200;
-const WEB_ACTIONS = new Set(["read_page", "click_page", "fill_page", "scroll_page", "navigate"]);
+const WEB_ACTIONS = new Set(["read_page", "click_page", "fill_page", "scroll_page", "navigate", "search"]);
 
 // Connection lifetime. An open native port keeps the service worker running; the host itself
 // waits for Noria (retrying its pipe), so start order does not matter. If the port fails (host not
@@ -252,6 +252,17 @@ async function frontTab() {
 async function web(action, args) {
   if (!WEB_ACTIONS.has(action)) throw new Error("unknown action");
   let tab = await frontTab();
+  if (action === "search") {
+    // The browser's own default search engine, in a new tab: the user's choice, not Noria's.
+    const query = String(args.query || "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 300);
+    if (!query) return {error: "bad_query"};
+    tab = await chrome.tabs.create({active: true});
+    await chrome.search.query({text: query, tabId: tab.id});
+    await waitForLoad(tab.id);
+    await showTab(tab.id);
+    const now = await chrome.tabs.get(tab.id);
+    return {done: "search", query, url: String(now.url || "").slice(0, 500), title: String(now.title || "").slice(0, MAX_TEXT)};
+  }
   if (action === "navigate") {
     const url = String(args.url || "");
     if (!/^https?:\/\//i.test(url)) return {error: "bad_url"};

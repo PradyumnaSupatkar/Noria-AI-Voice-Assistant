@@ -79,6 +79,9 @@ class FakeBrowserBridge:
             raise BridgeUnavailable("not connected")
         browser = prefer if prefer in self.connected else (self.connected[0] if self.connected else "chrome")
         self.calls.append((browser, action, dict(args)))
+        if action == "search":
+            self.effects.append(f"web:{browser}:search={args.get('query')}")
+            return {"done": "search", "query": args.get("query"), "url": "", "title": "", "browser": browser}
         if action == "navigate":
             self.url = str(args.get("url", ""))
             self.effects.append(f"web:{browser}:navigate={self.url}")

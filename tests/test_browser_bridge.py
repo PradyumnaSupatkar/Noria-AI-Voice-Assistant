@@ -99,7 +99,8 @@ class ProtocolTests(unittest.TestCase):
     def test_extension_permissions_are_minimal(self):
         manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["manifest_version"], 3)
-        self.assertEqual(sorted(manifest["permissions"]), ["alarms", "nativeMessaging", "scripting"])
+        # search: chrome.search.query, a web search with the browser's own default engine (no data back).
+        self.assertEqual(sorted(manifest["permissions"]), ["alarms", "nativeMessaging", "scripting", "search"])
         # Web pages (ability 1c): every http(s) site, used only for the page the user asks about.
         self.assertEqual(manifest["host_permissions"], ["https://*/*", "http://*/*"])
         self.assertNotIn("content_scripts", manifest)

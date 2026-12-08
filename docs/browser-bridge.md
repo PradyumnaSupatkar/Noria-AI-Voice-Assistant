@@ -14,8 +14,8 @@ Noria (youtube tool) ──pipe \\.\pipe\noria-browser-bridge-<hash>──► na
 ## Pieces
 
 - **Extension** (`extension/manifest.json`, `background.js`). Its permissions are `nativeMessaging`,
-  `scripting`, `alarms` and host access to `https://www.youtube.com/*` only, with no `tabs`, `storage` or
-  `<all_urls>`.
+  `scripting`, `alarms` and `search` (web searches use the browser's own default search engine), and host
+  access to http(s) pages for the page the user asks about, with no `tabs`, `storage` or content scripts.
   A fixed public key in the manifest gives the unpacked extension a stable ID,
   `kcmoalhlocdallmnhgoedkadigealcjj`. No private key exists: the extension is only ever loaded
   unpacked. The service worker accepts messages only from its native port and runs only the

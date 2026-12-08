@@ -281,18 +281,61 @@ def clean_query(text: str) -> str:
     return query or " ".join(str(text).split())
 
 
+_ASKED_QUERY = re.compile(rf"\b{_SEARCH_VERB}\s+(?:the\s+web\s+for\s+|online\s+for\s+)?(?P<q>.+)", re.I)
+_SMALL_WORDS = frozenset("a an the to for of on in at by with from about".split())
+
+
+def _content_words(text: str) -> set[str]:
+    return {word for word in re.findall(r"\w+", text.casefold()) if word not in _SMALL_WORDS}
+
+
+def user_query(request: str, query: str) -> str:
+    """The user's own words when the model's query only rewords them: "search flights to Zurich" stays "flights to
+    Zurich", never "flights for zurich". Any other query (more or other words) is kept as the model wrote it."""
+    match = _ASKED_QUERY.search(request or "")
+    if not match:
+        return query
+    said = re.sub(rf"\s+(?:on|in|using|with|via)\s+(?:the\s+)?(?:web|internet|[\w ]*browser|{'|'.join(BROWSERS)})\b.*$",
+                  "", match.group("q"), flags=re.I)
+    said = clean_query(said)
+    return said if said and _content_words(said) == _content_words(query) else query
+
+
 def search_url(query: str, site: str | None = None) -> str:
     return SITE_SEARCH.get(site or "", SEARCH_URL).format(quote_plus(" ".join(query.split())))
 
 
+def _default_engine_search(query: str, args: dict, context: ToolContext) -> str | None:
+    """Search with the browser's own default engine through the Noria extension; the browser's name, or None
+    when the extension is not connected in the browser to use (or is too old for it)."""
+    from .page import _bridge, _bridge_name, _call
+    bridge = _bridge(context)
+    if bridge is None:
+        return None
+    chosen = browser_choice(args, context, None)
+    name = _bridge_name(chosen)
+    if chosen and name not in bridge.connected:
+        return None
+    result = _call(context, "search", {"query": query}, prefer=name)
+    if result.get("error"):
+        return None
+    return {"brave": "Brave", "chrome": "Chrome"}.get(str(result.get("browser")), "the browser")
+
+
 def _search(args: dict, context: ToolContext, steps: int = 1) -> ToolOutcome:
-    query = clean_query(args["query"])
+    query = user_query(context.request, clean_query(args["query"]))
     # The model often drops the site ("open youtube and search X"): the request says it.
     site = args.get("site") or named_site(context.request)
     args = {**args, "site": site} if site else args
     key = (site, query.casefold())
     if key in context.searches:
         return ToolOutcome("duplicate", "Already searched for that; not repeated.")
+    where = None if site else _default_engine_search(query, args, context)
+    if where is not None:
+        context.searches.append(key)
+        return ToolOutcome("ok", f"Opened a search for {query!r} with {where}'s default search engine.",
+                           done=f"searched the web for {query}{_where(where, args, context)}",
+                           data={"site": "browser default", "browser": where, "query": query, "steps": steps})
     where, note = _open_in(search_url(query, site), args, context)
     if where is None:
         return ToolOutcome("failed", "The browser could not be opened.")
