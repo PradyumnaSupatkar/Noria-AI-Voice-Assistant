@@ -36,6 +36,7 @@
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#run-from-source">Installation</a> ·
+  <a href="#browser-integration">Browser extension</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -276,6 +277,13 @@ To exit the interactive session:
 ```text
 /quit
 ```
+
+### 6. Add the browser extension (optional)
+
+For YouTube control and reading or using web pages in Chrome
+or Brave, download `noria-browser-bridge-<version>.zip` from
+the [latest release](https://github.com/PradyumnaSupatkar/Noria-AI-Voice-Assistant/releases/latest)
+and follow [Browser integration](#browser-integration).
 
 ## Voice modes
 
