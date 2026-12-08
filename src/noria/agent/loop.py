@@ -961,8 +961,8 @@ class AgentEngine:
                 # can't see the page" with read_page right there).
                 return self._host_call(text, "read_page", {}, ("page",), emit, result)
         if "click_page" in self.registry.names and not wants_no_action(text) and not wants_explanation(text):
-            from noria.tools.page import page_route
-            page_command = page_route(text)
+            from noria.tools.page import browser_in_front, page_route
+            page_command = page_route(text, browser_in_front=browser_in_front(self.context))
             if page_command is not None:
                 # "click delete account on this page", "type Alex into the name field on this page": the words name
                 # the page action and its target; the web policy still decides (ask once / twice, sensitive, payment).

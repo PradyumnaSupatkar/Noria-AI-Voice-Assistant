@@ -230,6 +230,20 @@ class WebTests(unittest.TestCase):
         self.assertEqual(desktop.opened_urls[-1:], ["https://leetcode.com/"])
         self.assertIn("chrome", result.text.casefold())
 
+    def test_with_a_connected_browser_in_front_a_plain_click_is_on_the_page(self):
+        page = {"title": "Noria", "elements": [{"role": "link", "name": "Get Noria", "href": "https://example.com/get"}]}
+        engine, desktop, model, bridge = web_engine(pages={"https://example.com/": page}, url="https://example.com/")
+        desktop.add_window("Noria - Google Chrome", "chrome.exe", front=True)
+        engine.respond("click get noria button")
+        self.assertEqual(model.requests, [])  # The host routes it; the model cannot refuse it.
+        self.assertIn("web:chrome:click=Get Noria", bridge.effects)
+        # No browser in front: not taken as a page click.
+        engine, desktop, model, bridge = web_engine("Okay.", pages={"https://example.com/": page},
+                                                    url="https://example.com/")
+        desktop.add_window("Untitled - Notepad", "notepad.exe", front=True)
+        engine.respond("click get noria button")
+        self.assertFalse(any("click" in effect for effect in bridge.effects))
+
     def test_web_search_uses_the_browsers_own_engine_and_the_users_words(self):
         engine, desktop, _model = make_engine([call("web_search", query="flights for zurich")], "Searched.")
         bridge = FakeBrowserBridge(browsers=("brave",))

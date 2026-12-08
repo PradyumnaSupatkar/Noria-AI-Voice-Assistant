@@ -449,8 +449,18 @@ _SCROLL_ROUTE = re.compile(r"^\W*(?:please\s+)?scroll\s+(?P<direction>up|down)\s
                            r"\W*$", re.I)
 
 
-def page_route(text: str) -> tuple[str, dict] | None:
-    """(tool, args) for "click X on this page", "type X into the Y field on this page", "scroll down this page"."""
+def browser_in_front(context: ToolContext) -> bool:
+    """The window in front (terminals aside) is a browser the Noria extension is connected in."""
+    front = _prefer(context)
+    bridge = getattr(context, "browser", None)
+    return front is not None and bridge is not None and front in getattr(bridge, "connected", ())
+
+
+def page_route(text: str, *, browser_in_front: bool = False) -> tuple[str, dict] | None:
+    """(tool, args) for "click X on this page", "type X into the Y field on this page", "scroll down this page".
+    With a connected browser in front, "on this page" may be left out: "click sign in" means that page."""
+    if browser_in_front and not re.search(_ON_PAGE, text):
+        return page_route(text.rstrip(" .!?") + " on this page")
     text = " ".join(text.replace("\u2019", "'").split())
     match = _SCROLL_ROUTE.match(text)
     if match:
